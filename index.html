@@ -7,7 +7,7 @@
 <meta name="apple-mobile-web-app-capable" content="yes">
 <title>Vibey</title>
 <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css">
-<link rel="stylesheet" href="style.css?v=6">
+<link rel="stylesheet" href="style.css?v=12">
 </head>
 <body>
 <div id="app" data-screen="start">
@@ -20,7 +20,7 @@
 
   <div id="capstrip" aria-hidden="true" hidden>
     <svg viewBox="0 0 300 70">
-      <g id="motors">
+      <g id="motors" class="motors">
         <circle data-m="L"  cx="24"  cy="56" r="13"/><circle data-m="FL" cx="78"  cy="24" r="13"/>
         <circle data-m="F"  cx="150" cy="12" r="13"/><circle data-m="FR" cx="222" cy="24" r="13"/>
         <circle data-m="R"  cx="276" cy="56" r="13"/>
@@ -72,6 +72,7 @@
       <h1 id="confirmPlace" tabindex="-1">Place</h1>
       <p id="confirmTime" class="hint"></p>
       <p id="confirmWarn" class="warn"></p>
+      <div id="mapConfirm" class="map" aria-hidden="true"></div>
       <button id="yesBtn" class="huge">Yes, start</button>
       <button id="noBtn" class="huge alt">No</button>
       <button id="nextBtn" class="big alt" hidden>Next place</button>
@@ -79,13 +80,24 @@
 
     <!-- 6. Guiding -->
     <section data-s="guiding">
+      <h1 class="vh" tabindex="-1">Guiding</h1>
       <div id="mapGuide" class="map" aria-hidden="true"></div>
-      <button id="guideStop" class="whole" aria-label="Guiding. Hold to stop.">
+      <div class="guidepanel">
+        <svg class="capbig motors" viewBox="0 0 220 120" aria-hidden="true">
+          <path class="brim" d="M40 78 Q110 -6 180 78 Q110 52 40 78Z"/>
+          <path class="crown" d="M34 84 Q110 44 186 84 L186 104 Q110 130 34 104Z"/>
+          <circle data-m="L" cx="42" cy="88" r="15"/><circle data-m="FL" cx="74" cy="72" r="15"/>
+          <circle data-m="F" cx="110" cy="66" r="15"/><circle data-m="FR" cx="146" cy="72" r="15"/>
+          <circle data-m="R" cx="178" cy="88" r="15"/>
+        </svg>
+        <div class="guideinfo">
+          <span id="guideText">Straight on</span>
+          <span id="guideDist">0 m</span>
+          <span id="guideCap" aria-hidden="true">Cap: waiting</span>
+        </div>
         <svg id="arrow" viewBox="0 0 100 100" aria-hidden="true"><path d="M50 6 L90 52 H64 V94 H36 V52 H10 Z"/></svg>
-        <span id="guideText">Straight on</span>
-        <span id="guideDist">0 m</span>
-        <span class="hint">Hold for 2 seconds to stop</span>
-      </button>
+      </div>
+      <button id="guideStop" class="big alt" aria-label="Hold for two seconds to stop guiding">Hold for 2 seconds to stop</button>
     </section>
 
     <!-- 7. Arrived -->
@@ -162,6 +174,6 @@
 </div>
 <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
 <script src="phrases.js?v=10"></script>
-<script src="app.js?v=11"></script>
+<script src="app.js?v=12"></script>
 </body>
 </html>

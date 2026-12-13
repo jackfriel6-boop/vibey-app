@@ -240,15 +240,16 @@ const Pretend = {
       default: break;        // S, G, N: nothing to show
     }
   },
-  clear() { this.timers.forEach(clearTimeout); this.timers = []; $$('#motors circle').forEach(c => c.classList.remove('on')); },
+  clear() { this.timers.forEach(clearTimeout); this.timers = []; $$('.motors circle').forEach(c => c.classList.remove('on')); },
+  light(motors, on) { motors.forEach(m => $$(`.motors [data-m="${m}"]`).forEach(c => c.classList.toggle('on', on))); },
   pulse(dir, count, ms, strength) {
     const motors = this.map[dir]; if (!motors) return;
     this.clear();
-    $('#capcap').textContent = `Cap: ${this.names[dir]}${count > 1 ? ' ×' + count : ''}${ms >= 1000 ? ' (long)' : ''}`;
+    $('#capcap').textContent = $('#guideCap').textContent = `Cap: ${this.names[dir]}${count > 1 ? ' ×' + count : ''}${ms >= 1000 ? ' (long)' : ''}`;
     for (let i = 0; i < count; i++) {
       const at = i * ms * 2;
-      this.timers.push(setTimeout(() => motors.forEach(m => $(`#motors [data-m="${m}"]`).classList.add('on')), at));
-      this.timers.push(setTimeout(() => motors.forEach(m => $(`#motors [data-m="${m}"]`).classList.remove('on')), at + ms));
+      this.timers.push(setTimeout(() => this.light(motors, true), at));
+      this.timers.push(setTimeout(() => this.light(motors, false), at + Math.max(ms, 350)));   // stay lit long enough to see
       motors.forEach(m => Sound.tone(this.tone[m][0], ms, { pan: this.tone[m][1], gain: 0.12 + strength / 100 * 0.5 / Math.sqrt(motors.length), at: at / 1000 }));
     }
     if (navigator.vibrate) navigator.vibrate(Array.from({ length: count * 2 - 1 }, () => ms));   // Android only
@@ -502,7 +503,7 @@ const Maps = {
         let j;
         try { j = await overpass(`[out:json][timeout:15];nwr(around:${radius},${here[0]},${here[1]})[${kind}];out center tags 40;`); } catch { break; }
         out = (j.elements || []).map(e => ({
-          name: (e.tags && e.tags.name) || title(q), street: e.tags && e.tags['addr:street'],
+          name: ((e.tags && e.tags.name) || title(q)) + (e.tags && e.tags.ref && /stop/.test(q) ? ', stop ' + e.tags.ref : ''), street: e.tags && e.tags['addr:street'],
           lat: e.lat != null ? e.lat : e.center && e.center.lat, lon: e.lon != null ? e.lon : e.center && e.center.lon
         }));
         if (out.length) break;
@@ -617,6 +618,7 @@ const MapView = {
     v.me.setLatLng(p); v.acc.setLatLng(p).setRadius(c.accuracy || 5);
     v.m.invalidateSize(); v.m.setView(p, zoom || v.m.getZoom() || 17, { animate: false });
   },
+  fit(id) { const v = this.get(id); if (v && v.line) { v.m.invalidateSize(); v.m.fitBounds(v.line.getBounds(), { padding: [24, 24], animate: false }); } },
   route(id, pts) {                 // draw the route and its end point
     const v = this.get(id); if (!v) return;
     if (v.line) v.line.remove(); if (v.end) v.end.remove();
@@ -741,6 +743,7 @@ const App = {
     $('#confirmWarn').textContent = warn.trim();
     $('#nextBtn').hidden = !more;
     show('confirm'); Pulse.ok(); Ears.mode = 'confirm';
+    setTimeout(() => { MapView.route('mapConfirm', route.pts); const v = MapView.get('mapConfirm'); if (v) { v.me.setLatLng([c.latitude, c.longitude]); v.acc.setLatLng([c.latitude, c.longitude]).setRadius(c.accuracy || 5); } MapView.fit('mapConfirm'); }, 60);
     Voice.say(`${d.name}${d.street ? ', on ' + d.street : ''}. ${sayDist(route.total)}, about ${sayMins(route.secs)} on foot.${warn} Shall I start?${tail}`, { now: true })
       .then(() => { if (screen === 'confirm' && job === this.job) Ears.listen('confirm', 15); });
   },
