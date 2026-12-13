@@ -6,7 +6,7 @@
 <meta name="theme-color" content="#000000">
 <meta name="apple-mobile-web-app-capable" content="yes">
 <title>Vibey</title>
-<link rel="stylesheet" href="style.css?v=3">
+<link rel="stylesheet" href="style.css?v=4">
 </head>
 <body>
 <div id="app" data-screen="start">
@@ -118,6 +118,12 @@
       <h1 tabindex="-1">Settings</h1>
       <div id="steppers"></div>
       <div id="toggles"></div>
+      <form id="relayForm">
+        <label for="relayText">Voice relay address (for the natural voice)</label>
+        <input id="relayText" type="text" inputmode="url" autocapitalize="off" autocomplete="off" placeholder="https://vibey-voice.example.workers.dev">
+        <button class="big">Save</button>
+        <button type="button" id="voiceTest" class="big alt">Test the natural voice</button>
+      </form>
       <h2>Saved places</h2>
       <div id="placeList"></div>
       <form id="saveForm">
@@ -143,6 +149,6 @@
     <p id="heard" aria-hidden="true"></p>
   </footer>
 </div>
-<script src="app.js?v=3"></script>
+<script src="app.js?v=4"></script>
 </body>
 </html>
