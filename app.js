@@ -78,7 +78,7 @@ const Voice = {
     const mine = this.chain;
     return mine.then(async () => {
       if (this.chain !== mine) return;   // more speech is queued behind this one
-      await sleep(350);                  // let the speaker ring out before the mic opens
+      await sleep(500);                  // let the speaker ring out before the mic opens
       if (this.chain !== mine) return;
       this.speaking = false;
       Ears.sync();
@@ -120,7 +120,6 @@ const Natural = {
       for (let i = 0; i < n; i++) b.setUint8(44 + i, 128);
       this.el = new Audio(URL.createObjectURL(new Blob([b], { type: 'audio/wav' })));
       this.el.play().catch(() => { });
-      if (Sound.ctx) { this.gain = Sound.ctx.createGain(); Sound.ctx.createMediaElementSource(this.el).connect(this.gain); this.gain.connect(Sound.ctx.destination); }
     } catch { /* natural voice will fall back to the phone voice */ }
   },
   async get(text, waitMs) {  // a playable address for this sentence, or null if not ready in time
@@ -145,11 +144,13 @@ const Natural = {
     return new Promise(done => {
       const a = this.el; let over = false;
       const end = ok => { if (over) return; over = true; clearTimeout(t); a.onended = a.onerror = null; this.finish = null; done(ok); };
-      const t = setTimeout(() => end(true), 25000);
+      // Watchdog: if the phone never reports the end of the clip, carry on anyway so the microphone is not left off.
+      let t = setTimeout(() => end(true), 12000);
+      a.onloadedmetadata = () => { if (isFinite(a.duration)) { clearTimeout(t); t = setTimeout(() => end(true), a.duration * 1000 / a.playbackRate + 1200); } };
       this.finish = () => end(true);
       a.onended = () => end(true); a.onerror = () => end(false);
       a.src = src; a.playbackRate = [0.8, 0.9, 1, 1.15, 1.3][S.speed - 1];
-      if (this.gain) this.gain.gain.value = S.volume / 4; else { try { a.volume = S.volume / 5; } catch { /* iPhone ignores this */ } }
+      try { a.volume = S.volume / 5; } catch { /* iPhone ignores this: use the side buttons there */ }
       a.play().catch(() => end(false));
     });
   },
@@ -298,9 +299,10 @@ const Ears = {
   mode: 'off',            // off | wake (asleep, waiting for Hey Vibey) | command | confirm
   rec: null, running: false, gen: 0, deb: null, tmo: null,
   micOK: null, wakeBroken: false, toldBroken: false, held: false, latest: null, inGesture: false, quickFails: 0,
+  lastError: '', starts: 0, results: 0,
   langs: ['en-IE', 'en-GB', 'en-US'], li: 0,
   want() {
-    if (!this.SR || Voice.speaking || document.hidden || this.micOK === false) return false;
+    if (!this.SR || Voice.speaking || document.hidden) return false;
     if (this.mode === 'command' || this.mode === 'confirm') return true;
     return this.mode === 'wake' && S.wake && !this.wakeBroken;
   },
@@ -314,9 +316,10 @@ const Ears = {
     if (this.running) return;
     const rec = new this.SR(), g = ++this.gen, t0 = Date.now(), gesture = this.inGesture;
     rec.lang = this.langs[this.li]; rec.continuous = true; rec.interimResults = true; rec.maxAlternatives = 3;
-    rec.onstart = () => { if (g === this.gen) { this.micOK = true; if (gesture) this.wakeBroken = false; } };
+    rec.onstart = () => { this.starts++; if (g === this.gen) { this.micOK = true; if (gesture) this.wakeBroken = false; } };
     rec.onresult = e => {
       if (g !== this.gen) return;
+      this.results++;
       let head = '';
       for (let i = 0; i < e.results.length - 1; i++) head += e.results[i][0].transcript + ' ';
       const last = e.results[e.results.length - 1];
@@ -328,10 +331,11 @@ const Ears = {
       else this.deb = setTimeout(() => this.process(alts), 1000);   // iPhone often never marks a result final
     };
     rec.onerror = e => {
+      if (e.error !== 'aborted' && e.error !== 'no-speech') { this.lastError = `${e.error} (${gesture ? 'after a tap' : 'no tap'}, ${this.mode})`; showHeard(''); $('#heard').textContent = 'Mic: ' + this.lastError; }
       if (g !== this.gen) return;
       if (e.error === 'language-not-supported' && this.li < this.langs.length - 1) this.li++;
       if (e.error === 'not-allowed' || e.error === 'service-not-allowed') {
-        if (gesture) { this.micOK = false; App.micDenied(); }
+        if (gesture && this.mode !== 'wake') { this.micOK = false; App.micDenied(); }
         else { this.wakeBroken = true; App.wakeUnavailable(); }   // browser wants a tap for every listen
       }
     };
@@ -343,7 +347,7 @@ const Ears = {
       setTimeout(() => this.sync(), this.quickFails ? 800 : 250);
     };
     try { rec.start(); this.rec = rec; this.running = true; }
-    catch { setTimeout(() => this.sync(), 400); }
+    catch (e) { this.lastError = 'start failed: ' + (e && e.message || e); setTimeout(() => this.sync(), 400); }
   },
   process(alts) {
     this.halt(); this.latest = null;
@@ -652,7 +656,11 @@ const App = {
     if (screen === 'listening') show(this.back && this.back !== 'listening' ? this.back : 'home');
     Ears.sleep();                                        // guard 4: back to sleep
   },
-  micDenied() { if (screen === 'listening') this.endListening(); Voice.say('The microphone is blocked. Allow it in Safari settings, or use the Buttons screen.'); },
+  micDenied() {
+    if (Ears.held) { this.retryOnRelease = true; return; }      // iPhone may refuse the mic on touch-down: try again when the finger lifts
+    if (screen === 'listening') this.endListening();
+    Voice.say('The microphone is blocked. Allow it in Safari settings, or use the Buttons screen.');
+  },
   wakeUnavailable() {
     if (this.toldWake) return; this.toldWake = true;
     setStatus('Hey Vibey is not available in this browser. Hold the button to talk.');
@@ -1015,6 +1023,7 @@ const Settings = {
     const c = Geo.pos;
     $('#check').innerHTML = [
       'Voice recognition: ' + (Ears.SR ? (Ears.micOK === false ? 'blocked' : Ears.micOK ? 'working' : 'not tried yet') : 'not in this browser'),
+      `Mic detail: started ${Ears.starts} times, heard ${Ears.results} results, mode ${Ears.mode}, ${Ears.running ? 'open now' : 'closed now'}, last error: ${Ears.lastError || 'none'}`,
       'Hey Vibey: ' + (!Ears.SR || Ears.wakeBroken ? 'not available here' : S.wake ? 'on' : 'off'),
       'Voice: ElevenLabs. Sentences saved on this phone: ' + Natural.mem.size,
       'GPS: ' + (c ? `${c.latitude.toFixed(5)}, ${c.longitude.toFixed(5)}, accurate to ${Math.round(c.accuracy)} m` : 'no position yet'),
@@ -1090,6 +1099,7 @@ $('#pretendBtn').addEventListener('click', gesture(() => {
   }));
   const up = () => {
     if (!down) return; down = false;
+    if (App.retryOnRelease) { App.retryOnRelease = false; Ears.inGesture = true; App.startListening(false); setTimeout(() => { Ears.inGesture = false; }, 0); return; }
     if (Ears.mode !== 'command') return;
     if (Date.now() - downAt < 400) { Ears.held = false; clearTimeout(Ears.tmo); Ears.tmo = setTimeout(() => App.onSilence('command'), 7000); }
     else Ears.release();
