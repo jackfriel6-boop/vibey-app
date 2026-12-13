@@ -22,6 +22,7 @@ const S = Object.assign({
   wake: true,       // "Hey Vibey"
   capSays: true,    // pretend cap speaks motor names
   places: [],       // [{name, lat, lon}]
+  unchecked: false, // testing only: allow routes the hazard check could not verify
   setupDone: false,
   cap: 'none'       // last cap used: none | pretend | ble
 }, store.get('settings', {}));
@@ -403,9 +404,18 @@ async function getJSON(url, opts = {}, ms = 14000) {
   try { const r = await fetch(url, { ...opts, signal: ac.signal }); if (!r.ok) throw new Error('HTTP ' + r.status); return await r.json(); }
   finally { clearTimeout(t); }
 }
-const overpass = q => getJSON('https://overpass-api.de/api/interpreter', {
-  method: 'POST', headers: { 'Content-Type': 'application/x-www-form-urlencoded' }, body: 'data=' + encodeURIComponent(q)
-}, 20000);
+/* Overpass answers questions about map tags. The free servers are often busy, so try three in turn. */
+async function overpass(q) {
+  let err;
+  for (const host of ['overpass-api.de', 'overpass.private.coffee', 'overpass.kumi.systems']) {
+    try {
+      const j = await getJSON(`https://${host}/api/interpreter`, { method: 'POST', headers: { 'Content-Type': 'application/x-www-form-urlencoded' }, body: 'data=' + encodeURIComponent(q) }, 9000);
+      if (j && Array.isArray(j.elements)) return j;
+      throw new Error('bad answer');
+    } catch (e) { err = e; }
+  }
+  throw err;
+}
 
 /* All map data is OpenStreetMap. Search: Overpass (kinds of place) and Photon (names).
    Routes: Valhalla walking routes, with OSRM walking as a spare. */
@@ -425,15 +435,18 @@ const Maps = {
     let out = [];
     if (kind) {
       for (const radius of [1500, 5000]) {
-        const j = await overpass(`[out:json][timeout:15];nwr(around:${radius},${here[0]},${here[1]})[${kind}];out center tags 40;`);
+        let j;
+        try { j = await overpass(`[out:json][timeout:15];nwr(around:${radius},${here[0]},${here[1]})[${kind}];out center tags 40;`); } catch { break; }
         out = (j.elements || []).map(e => ({
           name: (e.tags && e.tags.name) || title(q), street: e.tags && e.tags['addr:street'],
           lat: e.lat != null ? e.lat : e.center && e.center.lat, lon: e.lon != null ? e.lon : e.center && e.center.lon
         }));
         if (out.length) break;
       }
-    } else {
-      const j = await getJSON(`https://photon.komoot.io/api/?q=${encodeURIComponent(q)}&lat=${here[0]}&lon=${here[1]}&limit=10&lang=en`);
+    }
+    if (!out.length) {         // names and addresses, and the spare for kinds when Overpass is busy
+      const tag = kind && /^\w+=\w+$/.test(kind) ? '&osm_tag=' + kind.replace('=', ':') : '';
+      const j = await getJSON(`https://photon.komoot.io/api/?q=${encodeURIComponent(q)}&lat=${here[0]}&lon=${here[1]}&limit=10&lang=en${tag}`);
       out = (j.features || []).map(f => ({
         name: f.properties.name || [f.properties.housenumber, f.properties.street].filter(Boolean).join(' ') || title(q),
         street: f.properties.name ? f.properties.street : f.properties.city, lat: f.geometry.coordinates[1], lon: f.geometry.coordinates[0]
@@ -460,7 +473,7 @@ const Maps = {
       const j = await getJSON('https://valhalla1.openstreetmap.de/route?json=' + encodeURIComponent(JSON.stringify(req)));
       const leg = j.trip.legs[0];
       if (leg.maneuvers.some(m => m.type === 28 || m.type === 29)) throw { ferry: true };
-      const mans = leg.maneuvers.filter(m => m.type > 6).map(m => ({ i: m.begin_shape_index, text: m.instruction }));   // skip "start" and "arrive"
+      const mans = leg.maneuvers.filter(m => m.type > 8 && m.type !== 22).map(m => ({ i: m.begin_shape_index, text: m.instruction }));   // skip start, arrive and plain "continue"
       return this.build(this.decode(leg.shape), mans, j.trip.summary.time);
     } catch (e) {
       if (e && e.ferry) throw e;
@@ -493,7 +506,11 @@ const Maps = {
         node(around:12,${line})[railway~"^(level_crossing|crossing|tram_level_crossing|tram_crossing)$"];
         way(around:8,${line})[railway=tram];
       );out tags 60;`);
-    } catch { return { checked: false, warn: ['I could not check this route for water or railways, so take extra care'] }; }
+    } catch {
+      // No answer from the map: by default the app refuses, because it cannot rule out a pier.
+      if (S.unchecked) return { checked: false, warn: ['I could not check this route for water or railways, so take extra care'] };
+      return { checked: false, refuse: 'I could not check the route for water just now. Try again in a minute.', warn: [] };
+    }
     const tags = (j.elements || []).map(e => e.tags || {});
     const has = f => tags.some(f);
     if (has(t => /^(pier|breakwater|groyne)$/.test(t.man_made) || /^(slipway|marina)$/.test(t.leisure)))
@@ -887,7 +904,8 @@ const Settings = {
   toggles: [
     { k: 'speak', label: 'Spoken replies (turn off for VoiceOver or braille only)' },
     { k: 'wake', label: 'Listen for Hey Vibey' },
-    { k: 'capSays', label: 'Pretend cap says motor names' }
+    { k: 'capSays', label: 'Pretend cap says motor names' },
+    { k: 'unchecked', label: 'Testing only: guide even if the water check fails' }
   ],
   render() {
     $('#steppers').innerHTML = this.steppers.map(s => `<div class="step">
