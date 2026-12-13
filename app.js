@@ -21,7 +21,7 @@ const S = Object.assign({
   speak: true,      // spoken replies (turn off when VoiceOver or a braille display reads the status line)
   wake: true,       // "Hey Vibey"
   capSays: true,    // pretend cap speaks motor names
-  natural: false,   // ElevenLabs voice through the relay
+  natural: true,    // ElevenLabs voice through the relay (falls back to the phone voice)
   relay: '',        // address of the voice relay (see docs/VOICE-RELAY.md)
   places: [],       // [{name, lat, lon}]
   unchecked: false, // testing only: allow routes the hazard check could not verify
@@ -118,7 +118,7 @@ const Voice = {
 /* Natural voice. Sentences come from ElevenLabs through the relay and are kept on the
    phone, so each one is fetched once. If a sentence is not ready within 1.8 seconds the
    phone's own voice says it instead, so a weak signal never delays a safety message. */
-const DEFAULT_RELAY = '';
+const DEFAULT_RELAY = 'https://vibey-voice.jackfriel6.workers.dev';
 const relay = () => (S.relay || DEFAULT_RELAY).trim().replace(/\/+$/, '');
 const Natural = {
   el: null, mem: new Map(), finish: null,
@@ -147,7 +147,11 @@ const Natural = {
     const load = (async () => {
       let store = null, r = null;
       try { store = await caches.open('vibey-voice-1'); r = await store.match(u); } catch { /* no storage */ }
-      if (!r) { r = await fetch(u); if (!r.ok) throw new Error('relay ' + r.status); if (store) store.put(u, r.clone()).catch(() => { }); }
+      if (!r) {
+        r = await fetch(u);
+        if (!r.ok || !/^audio\//.test(r.headers.get('Content-Type') || '')) throw new Error('relay ' + r.status);   // never keep a non-audio answer
+        if (store) store.put(u, r.clone()).catch(() => { });
+      }
       const src = URL.createObjectURL(await r.blob()); this.mem.set(text, src); return src;
     })();
     return Promise.race([load.catch(() => null), sleep(waitMs).then(() => null)]);
@@ -1039,7 +1043,7 @@ const Settings = {
       'Facing, as used for guiding: ' + (h => h ? `${Math.round(h.deg)}° from ${h.src}` : 'not trusted right now')(Geo.heading()),
       'Bluetooth: ' + (navigator.bluetooth ? 'available' : 'not in this browser (step 3 needs the Bluefy browser on iPhone)')
     ].map(t => `<li>${esc(t)}</li>`).join('');
-    if (document.activeElement !== $('#relayText')) $('#relayText').value = S.relay;
+    if (document.activeElement !== $('#relayText')) $('#relayText').value = S.relay || DEFAULT_RELAY;
     $('#log').textContent = Cap.log.slice().reverse().join('\n') || 'Nothing sent yet.';
   },
   click(e) {
@@ -1168,6 +1172,7 @@ $('#voiceTest').addEventListener('click', gesture(async () => {
   try {
     const r = await fetch(relay() + '/say?t=' + encodeURIComponent('Hello. This is the natural Vibey voice.'));
     if (!r.ok) throw new Error(r.status + ' ' + (await r.text()).slice(0, 200));
+    if (!/^audio\//.test(r.headers.get('Content-Type') || '')) throw new Error('the relay answered, but not with audio. Paste relay/worker.js into the Worker and deploy it.');
     S.natural = true; save(); Settings.render(); Natural.warm();
     Voice.say('Hello. This is the natural Vibey voice.');
   } catch (e) { setStatus('Relay problem: ' + (e && e.message || e)); Voice.say('The voice relay did not answer. The message is on screen.'); }
