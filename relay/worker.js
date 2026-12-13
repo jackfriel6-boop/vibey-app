@@ -46,7 +46,7 @@ async function ask(text, env, cors) {
     method: 'POST',
     headers: { 'Authorization': 'Bearer ' + env.OPENROUTER_KEY, 'Content-Type': 'application/json', 'X-Title': 'Vibey' },
     body: JSON.stringify({
-      model: env.OPENROUTER_MODEL || 'openrouter/free', temperature: 0, max_tokens: 120,
+      model: env.OPENROUTER_MODEL || 'openrouter/free', temperature: 0, max_tokens: 800, reasoning: { effort: 'low', exclude: true },
       messages: [{ role: 'system', content: BRAIN }, { role: 'user', content: text }]
     })
   });
@@ -58,6 +58,8 @@ async function ask(text, env, cors) {
     const m = raw.match(/\{[\s\S]*\}/); const o = JSON.parse(m ? m[0] : raw);
     if (ACTIONS.includes(o.action)) out = { action: o.action, place: String(o.place || '').slice(0, 80), say: String(o.say || '').slice(0, 200) };
   } catch (e) { /* not JSON: treat as not understood */ }
+  // model and raw are only for checking the relay; the app ignores them.
+  out.model = String(j.model || ''); out.raw = String(raw).slice(0, 200);
   return new Response(JSON.stringify(out), { headers: { ...cors, 'Content-Type': 'application/json', 'Cache-Control': 'no-store' } });
 }
 
