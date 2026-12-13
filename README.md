@@ -7,7 +7,7 @@ https://jackfriel6-boop.github.io/vibey-app/
 - `docs/BLUETOOTH.md`: the messages between app and cap, for the ESP32 firmware.
 
 Progress: step 1 (voice, screens, pretend cap) and step 2 (maps, routes,
-direction pulses) are built. Step 3 is real Bluetooth to the ESP32.
+direction pulses) are built. Step 3, real Bluetooth to the ESP32, is in: the app pairs with a cap called "Vibey" from Chrome on Android, and `firmware/` holds a test program for the board (not yet tried on real hardware). An Android package is in `downloads/Vibey.apk`.
 
 Map data © OpenStreetMap contributors. Search uses Overpass and Photon,
 routes use Valhalla and OSRM on the FOSSGIS servers. These free servers are
