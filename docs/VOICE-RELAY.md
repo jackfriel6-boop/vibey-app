@@ -32,7 +32,7 @@ on Cloudflare instead. Setting it up takes about ten minutes, once.
 
 1. Open the app > Settings.
 2. Paste the Worker address into "Voice relay address" and press Save.
-3. Turn on "Natural voice" and press "Test the natural voice".
+3. Press "Test the voice".
 
 Send the Worker address to whoever maintains the app, so it can be built in
 and nobody else has to type it. The address is not a secret.
@@ -43,6 +43,6 @@ and nobody else has to type it. The address is not a secret.
   no more credits.
 - The safety phrases ("Stop", "GPS is weak" and so on) are downloaded to the
   phone the first time, so they play instantly and with no signal.
-- If the relay is slow or there is no signal, the app uses the phone's own
-  voice for that sentence. Nothing is ever left unsaid.
+- If a new sentence cannot be fetched within 6 seconds, the app plays a tone and a saved
+  "cannot reach the voice service" message. The phone voice is never used.
 - The relay only answers the Vibey app's web address.

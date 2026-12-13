@@ -56,8 +56,7 @@ const Voice = {
   gen: 0, chain: Promise.resolve(), keep: null,
   unlocked: false,
   unlock() {             // must run inside a tap on iPhone
-    if (this.unlocked || !window.speechSynthesis) return;
-    try { const u = new SpeechSynthesisUtterance(' '); u.volume = 0; speechSynthesis.speak(u); this.unlocked = true; } catch { /* ignore */ }
+    this.unlocked = true;      // nothing to do: all speech is played as audio by Natural
   },
   pick() {
     const vs = (window.speechSynthesis && speechSynthesis.getVoices()) || [];
@@ -68,7 +67,7 @@ const Voice = {
       }
     return null;
   },
-  stop() { this.gen++; Natural.stop(); try { speechSynthesis.cancel(); } catch { /* ignore */ } },
+  stop() { this.gen++; Natural.stop(); },
   /* say(text) queues a reply. say(text, {now:true}) drops anything queued first. */
   say(text, opts = {}) {
     if (opts.now) this.stop();
@@ -86,49 +85,32 @@ const Voice = {
     });
   },
   async _one(text) {
+    const gen0 = this.gen;
     setStatus(text);
     if (text.split(' ').length > 2) this.last = text;
     const entry = { text: norm(text), t1: Infinity };
     this.recent.push(entry);
     if (this.recent.length > 8) this.recent.shift();
-    if (S.speak && S.natural && relay()) {            // natural voice first, phone voice if it is not ready in time
-      const ok = await Natural.play(text, this.gen);
-      if (ok) { entry.t1 = Date.now(); return; }
-    }
-    return new Promise(done => {
-      let over = false;
-      const end = () => { if (over) return; over = true; clearTimeout(timer); entry.t1 = Date.now(); done(); };
-      const words = text.split(/\s+/).length;
-      const rate = [0.7, 0.85, 1, 1.2, 1.4][S.speed - 1];
-      let timer;
-      if (!S.speak || !window.speechSynthesis) { timer = setTimeout(end, 400 + words * 380); return; }   // time for VoiceOver to read it
-      timer = setTimeout(end, 2500 + words * 600 / rate);   // iPhone sometimes never fires "end"
-      try {
-        const u = this.keep = new SpeechSynthesisUtterance(text);
-        const v = this.pick();
-        if (v) { u.voice = v; u.lang = v.lang; } else u.lang = 'en-IE';
-        u.rate = rate; u.volume = S.volume / 5;
-        u.onend = end; u.onerror = end;
-        speechSynthesis.speak(u);
-      } catch { end(); }
-    });
+    if (!S.speak) return new Promise(done => setTimeout(() => { entry.t1 = Date.now(); done(); }, 400 + text.split(/\s+/).length * 380));   // time for VoiceOver to read it
+    // Natural voice only. The phone's built-in voice is never used.
+    let ok = await Natural.play(text, this.gen, 6000);
+    if (!ok && gen0 === this.gen) { Sound.tone(220, 250, { type: 'sine', gain: 0.4 }); ok = await Natural.play(Natural.offline, this.gen, 0); }
+    entry.t1 = Date.now();
   }
 };
 
-/* Natural voice. Sentences come from ElevenLabs through the relay and are kept on the
-   phone, so each one is fetched once. If a sentence is not ready within 1.8 seconds the
-   phone's own voice says it instead, so a weak signal never delays a safety message. */
+/* Natural voice. Everything the app says comes from ElevenLabs through the relay.
+   Every fixed sentence in the app (phrases.js) is downloaded to the phone at start-up,
+   so safety messages play instantly and with no signal. A sentence that is not on the phone,
+   such as one with a new place name, is fetched live. If that takes more than 6 seconds the
+   app plays a tone and a saved "cannot reach the voice service" message. It never falls back
+   to the phone's built-in voice. */
 const DEFAULT_RELAY = 'https://vibey-voice.jackfriel6.workers.dev';
 const relay = () => (S.relay || DEFAULT_RELAY).trim().replace(/\/+$/, '');
 const Natural = {
   el: null, mem: new Map(), finish: null,
-  fixed: ['The GPS signal is weak. Stop and wait.', 'You are off the route. Stop while I find a new one.', 'You are off the route. Stop.',
-    'You are facing away from the route. Turn around.', 'Stopped.', 'Cancelled.', 'The GPS is back.', 'Sorry, I did not understand.',
-    'I did not hear anything.', 'I cannot tell which way you are facing. Hold the phone flat, pointing ahead, or walk on.',
-    'To stop, hold the screen for two seconds.', 'Hold the phone flat with its top pointing ahead, or start walking.', 'Turn left.', 'Turn right.',
-    'Louder.', 'Quieter.', 'Next place.', 'I could not find a new route, so I have stopped guiding.', 'Nothing to stop.',
-    'I could not reach the map. Check your internet connection.', 'I cannot find your position. Check that location is allowed.',
-    'front', 'left', 'right', 'back', 'front left', 'front right', 'all motors', 'Home.', 'Settings.', 'Buttons.'],
+  offline: 'I cannot reach the voice service. Read the screen, or try again when you have signal.',
+  fixed: window.VIBEY_PHRASES || [],   // every fixed sentence, listed in phrases.js
   unlock() {                 // must run inside a tap on iPhone, like the other sounds
     if (this.el) return;
     try {
@@ -156,8 +138,8 @@ const Natural = {
     })();
     return Promise.race([load.catch(() => null), sleep(waitMs).then(() => null)]);
   },
-  async play(text, gen) {
-    const src = await this.get(text, 1800);
+  async play(text, gen, waitMs) {
+    const src = await this.get(text, waitMs);
     if (gen !== Voice.gen) return true;              // interrupted while loading: say nothing
     if (!src || !this.el) return false;
     return new Promise(done => {
@@ -173,8 +155,7 @@ const Natural = {
   },
   stop() { if (this.el) { try { this.el.pause(); } catch { /* ignore */ } } if (this.finish) this.finish(); },
   async warm() {             // fetch the fixed phrases once, quietly, so they work with no signal
-    if (!S.natural || !relay()) return;
-    for (const t of this.fixed) { if (!S.natural) return; await this.get(t, 8000); }
+    for (const t of [this.offline, ...this.fixed]) await this.get(t, 8000);
   }
 };
 
@@ -1018,7 +999,6 @@ const Settings = {
   toggles: [
     { k: 'speak', label: 'Spoken replies (turn off for VoiceOver or braille only)' },
     { k: 'wake', label: 'Listen for Hey Vibey' },
-    { k: 'natural', label: 'Natural voice' },
     { k: 'capSays', label: 'Pretend cap says motor names' },
     { k: 'unchecked', label: 'Testing only: guide even if the water check fails' }
   ],
@@ -1036,7 +1016,7 @@ const Settings = {
     $('#check').innerHTML = [
       'Voice recognition: ' + (Ears.SR ? (Ears.micOK === false ? 'blocked' : Ears.micOK ? 'working' : 'not tried yet') : 'not in this browser'),
       'Hey Vibey: ' + (!Ears.SR || Ears.wakeBroken ? 'not available here' : S.wake ? 'on' : 'off'),
-      'Speech out: ' + (window.speechSynthesis ? 'available' : 'not in this browser'),
+      'Voice: ElevenLabs. Sentences saved on this phone: ' + Natural.mem.size,
       'GPS: ' + (c ? `${c.latitude.toFixed(5)}, ${c.longitude.toFixed(5)}, accurate to ${Math.round(c.accuracy)} m` : 'no position yet'),
       'Map check: ' + (Settings.mapCheck || 'not run yet'),
       'Compass: ' + (Geo.compassDeg == null ? 'no reading yet' : Math.round(Geo.compassDeg) + '°' + (Geo.compassAcc != null ? `, accurate to ${Math.round(Geo.compassAcc)}°` : '')),
@@ -1057,8 +1037,6 @@ const Settings = {
       const k = b.dataset.toggle; S[k] = !S[k]; save(); Pulse.ok();
       const t = this.toggles.find(t => t.k === k);
       liveMode();
-      if (k === 'natural' && S.natural && !relay()) { S.natural = false; save(); this.render(); return Voice.say('Add the voice relay address first.', { now: true }); }
-      if (k === 'natural') Natural.warm();
       Voice.say(`${t.label.split(' (')[0]}, ${S[k] ? 'on' : 'off'}.`, { now: true }); this.render(); Ears.sync();
       $(`[data-toggle="${k}"]`).focus();
     } else if (b.dataset.go) { App.go(S.places[+b.dataset.go].name); }
@@ -1077,14 +1055,14 @@ function gesture(fn) { return e => { Ears.inGesture = true; Sound.unlock(); Voic
 
 $('#startBtn').addEventListener('click', gesture(() => {
   if (store.get('compass') && !(window.DeviceOrientationEvent && DeviceOrientationEvent.requestPermission)) Geo.compass();
-  keepAwake();
+  keepAwake(); Natural.warm();
   if (!S.setupDone) return Setup.begin();
   // Returning visit: reconnect by itself and go straight to Home.
   Geo.watch();
   if (window.DeviceOrientationEvent && DeviceOrientationEvent.requestPermission && store.get('compass'))
     DeviceOrientationEvent.requestPermission().then(r => { if (r === 'granted') Geo.compass(); }).catch(() => { });
   Cap.connect(S.cap === 'none' ? 'pretend' : S.cap === 'ble' ? 'pretend' : S.cap);
-  show('home'); Pulse.ok(); Natural.warm();
+  show('home'); Pulse.ok();
   Ears.mode = 'wake';
   Voice.say(`Vibey is ready. ${Cap.kind === 'pretend' ? 'Pretend cap' : 'Cap'} connected.`);
 }));
@@ -1163,17 +1141,16 @@ $('#goForm').addEventListener('submit', gesture(e => { e.preventDefault(); const
 $('[data-s="settings"]').addEventListener('click', gesture(e => Settings.click(e)));
 $('#saveForm').addEventListener('submit', gesture(e => { e.preventDefault(); App.savePlace($('#saveName').value); $('#saveName').value = ''; }));
 $('#relayForm').addEventListener('submit', gesture(e => {
-  e.preventDefault(); S.relay = $('#relayText').value.trim(); if (!S.relay) S.natural = false; save(); Natural.mem.clear();
+  e.preventDefault(); S.relay = $('#relayText').value.trim(); if (S.relay === DEFAULT_RELAY) S.relay = ''; save(); Natural.mem.clear();
   Pulse.ok(); Voice.say(S.relay ? 'Relay address saved.' : 'Relay address removed.', { now: true }); Settings.render();
 }));
 $('#voiceTest').addEventListener('click', gesture(async () => {
-  if (!relay()) return Voice.say('Add the voice relay address first.', { now: true });
   Voice.stop(); setStatus('Asking the relay…');
   try {
     const r = await fetch(relay() + '/say?t=' + encodeURIComponent('Hello. This is the natural Vibey voice.'));
     if (!r.ok) throw new Error(r.status + ' ' + (await r.text()).slice(0, 200));
     if (!/^audio\//.test(r.headers.get('Content-Type') || '')) throw new Error('the relay answered, but not with audio. Paste relay/worker.js into the Worker and deploy it.');
-    S.natural = true; save(); Settings.render(); Natural.warm();
+    Natural.warm();
     Voice.say('Hello. This is the natural Vibey voice.');
   } catch (e) { setStatus('Relay problem: ' + (e && e.message || e)); Voice.say('The voice relay did not answer. The message is on screen.'); }
 }));
@@ -1187,6 +1164,5 @@ let wakeLock = null;
 function keepAwake() { if (navigator.wakeLock && !document.hidden) navigator.wakeLock.request('screen').then(l => { wakeLock = l; }).catch(() => { }); }
 document.addEventListener('visibilitychange', () => { Ears.sync(); if (S.setupDone) keepAwake(); });
 liveMode();
-if (window.speechSynthesis) speechSynthesis.getVoices();     // warm up the voice list
 renderTop();
 window.Vibey = { Natural, S, Voice, Ears, Cap, App, Guide, Geo, Maps, Practice, parse, isEcho, norm, WAKE };   // for testing in the console
