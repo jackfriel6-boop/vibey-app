@@ -221,7 +221,6 @@ const Pulse = {
   straight: () => Cap.pulse('F', 1, 200),
   left: () => Cap.pulse('L', 2, 200),
   right: () => Cap.pulse('R', 2, 200),
-  around: () => Cap.pulse('B', 3, 200),
   stopped: () => Cap.pulse('ALL', 1, 400),
   arrived: () => Cap.pulse('ALL', 1, 1500)
 };
@@ -763,7 +762,7 @@ const App = {
     let rel = '';
     if (h) {
       const diff = ((bearing([c.latitude, c.longitude], [t.lat, t.lon]) - h.deg + 540) % 360) - 180, a = Math.abs(diff);
-      rel = a <= 25 ? ', straight ahead' : a <= 65 ? `, ahead and to your ${diff < 0 ? 'left' : 'right'}` : a <= 125 ? `, to your ${diff < 0 ? 'left' : 'right'}` : ', behind you';
+      rel = a <= 25 ? ', straight ahead' : a <= 65 ? `, ahead and to your ${diff < 0 ? 'left' : 'right'}` : a <= 135 ? `, to your ${diff < 0 ? 'left' : 'right'}` : `, behind you. Turn ${diff < 0 ? 'left' : 'right'}`;
     }
     Point.start(t);
     Voice.say(`${t.name}${t.street ? ', on ' + t.street : ''}, ${sayDist(t.d)} away${rel}. I am pointing in a straight line, not along a path. Say, take me there, for a walking route.`, { now: true });
@@ -868,7 +867,7 @@ const App = {
 const Guide = {
   on: false, timer: null, dest: null, route: null,
   start(dest) {
-    Object.assign(this, { on: true, dest, route: dest.route, idx: 0, s: 0, n: 0, off: 0, state: 'go', zone: null, lastReroute: 0, noHead: 0, back: 0 });
+    Object.assign(this, { on: true, dest, route: dest.route, idx: 0, s: 0, n: 0, off: 0, state: 'go', zone: null, lastReroute: 0, noHead: 0, back: 0, turnSide: null });
     Point.end(); show('guiding'); Cap.send('N,1'); this.draw(null, dest.route.total);
     setTimeout(() => { MapView.route('mapGuide', dest.route.pts); if (Geo.pos) MapView.here('mapGuide', Geo.pos, 18); }, 60);
     Voice.say(`Guiding to ${dest.name}. I give direction only. Use your cane, and you decide when to cross.`, { now: true });
@@ -935,14 +934,19 @@ const Guide = {
     this.noHead = 0;
     const diff = ((bearing(here, this.pointAt(pr.s + 15)) - h.deg + 540) % 360) - 180;      // minus = left
     const a = Math.abs(diff), side = diff < 0 ? 'L' : 'R';
-    const zone = a <= 25 ? 'F' : a <= 60 ? 'F' + side : a <= 135 ? side : 'B';
+    // Facing away: pick the shorter way round and keep to it, so the pulse leads the person
+    // round one side of the cap (side, then front-side, then front) instead of flipping sides.
+    const away = a > 135;
+    this.turnSide = away ? (this.turnSide || side) : null;
+    const zone = a <= 25 ? 'F' : a <= 60 ? 'F' + side : away ? 'B' + this.turnSide : side;
     if (zone !== this.zone || this.n % 3 === 0) {
-      ({ F: Pulse.straight, FL: () => Cap.pulse('FL', 1, 200), FR: () => Cap.pulse('FR', 1, 200), L: Pulse.left, R: Pulse.right, B: Pulse.around })[zone]();
+      ({ F: Pulse.straight, FL: () => Cap.pulse('FL', 1, 200), FR: () => Cap.pulse('FR', 1, 200), L: Pulse.left, R: Pulse.right,
+        BL: () => Cap.pulse('L', 3, 120), BR: () => Cap.pulse('R', 3, 120) })[zone]();
     }
-    this.back = zone === 'B' ? this.back + 1 : 0;
-    if (this.back === 5) Voice.say('You are facing away from the route. Turn around.');
+    this.back = away ? this.back + 1 : 0;
+    if (this.back === 4) Voice.say(`You are facing away from the route. Turn ${this.turnSide === 'L' ? 'left' : 'right'} until the front pulses.`);
     this.zone = zone;
-    this.draw(diff, left, { F: 'Straight on', FL: 'Bear left', FR: 'Bear right', L: 'Turn left', R: 'Turn right', B: 'Turn around' }[zone]);
+    this.draw(diff, left, { F: 'Straight on', FL: 'Bear left', FR: 'Bear right', L: 'Turn left', R: 'Turn right', BL: 'Turn round to the left', BR: 'Turn round to the right' }[zone]);
   },
   draw(diff, left, text) {
     $('#arrow').style.visibility = diff == null ? 'hidden' : 'visible';
@@ -991,7 +995,7 @@ const Guide = {
 const Point = {
   on: false, timer: null, t: null,
   start(t) {
-    Object.assign(this, { on: true, t, n: 0, noHead: 0 });
+    Object.assign(this, { on: true, t, n: 0, noHead: 0, turnSide: null });
     show('guiding'); $('#guideStop').textContent = 'Hold for 2 seconds to stop pointing';
     setTimeout(() => { if (Geo.pos) { MapView.route('mapGuide', [[Geo.pos.latitude, Geo.pos.longitude], [t.lat, t.lon]], true); MapView.fit('mapGuide'); } }, 60);
     this.timer = setInterval(() => this.tick(), 1000);
@@ -1009,9 +1013,12 @@ const Point = {
     }
     this.noHead = 0;
     const diff = ((bearing(here, [t.lat, t.lon]) - h.deg + 540) % 360) - 180, a = Math.abs(diff), side = diff < 0 ? 'L' : 'R';
-    const zone = a <= 20 ? 'F' : a <= 60 ? 'F' + side : a <= 125 ? side : 'B';
-    Cap.pulse(zone, zone === 'F' ? 2 : 1, 150);
-    Guide.draw(diff, d, { F: 'Straight ahead', FL: 'Ahead, to the left', FR: 'Ahead, to the right', L: 'To your left', R: 'To your right', B: 'Behind you' }[zone]);
+    const away = a > 135;
+    this.turnSide = away ? (this.turnSide || side) : null;
+    const zone = a <= 20 ? 'F' : a <= 60 ? 'F' + side : away ? 'B' + this.turnSide : side;
+    if (away) Cap.pulse(this.turnSide, 3, 120);          // behind: three quick pulses on the side to turn towards
+    else Cap.pulse(zone, zone === 'F' ? 2 : 1, 150);
+    Guide.draw(diff, d, { F: 'Straight ahead', FL: 'Ahead, to the left', FR: 'Ahead, to the right', L: 'To your left', R: 'To your right', BL: 'Behind you. Turn left', BR: 'Behind you. Turn right' }[zone]);
   },
   end() { if (!this.on) return; this.on = false; clearInterval(this.timer); Cap.stop(); $('#guideStop').textContent = 'Hold for 2 seconds to stop'; }
 };

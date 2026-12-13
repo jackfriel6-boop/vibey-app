@@ -67,7 +67,8 @@ this).
 | Straight on | `P,F,1,200,s` |
 | Turn left | `P,L,2,200,s` |
 | Turn right | `P,R,2,200,s` |
-| Turn around | `P,B,3,200,s` |
+| Bear left or right (slightly off course) | `P,FL,1,200,s` or `P,FR,1,200,s` |
+| Facing away: turn round to this side | `P,L,3,120,s` or `P,R,3,120,s` |
 | Stopped or cancelled | `P,ALL,1,400,s` |
 | Arrived | `P,ALL,1,1500,s` |
 

@@ -2,6 +2,8 @@
    so they play with no signal. Safety messages come first. Generated from app.js: if you add a
    fixed sentence there, add it here too. */
 window.VIBEY_PHRASES = [
+  "You are facing away from the route. Turn left until the front pulses.",
+  "You are facing away from the route. Turn right until the front pulses.",
   "Location is blocked for this page. In iPhone Settings, open Apps, Safari, Location, and choose Allow. Then reload Vibey.",
   "I am still waiting for a GPS position. Go outside or stand by a window, then ask again.",
   "The GPS signal is too weak here to plan a route. Go outside or stand by a window, then ask again.",
@@ -21,7 +23,6 @@ window.VIBEY_PHRASES = [
   "The route goes onto or beside a pier or slipway, with open water.",
   "Turn left.",
   "Turn right.",
-  "You are facing away from the route. Turn around.",
   "You are off the route. Stop while I find a new one.",
   "You are off the route. Stop.",
   "All map checks passed.",
