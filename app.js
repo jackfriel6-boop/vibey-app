@@ -517,7 +517,7 @@ const Maps = {
     }
     for (const name of kind ? [q] : [q, q.replace(/ (shop|store|supermarket|pub|cafe|restaurant)$/, '')]) {         // names and addresses
       if (out.length) break;
-      const j = await getJSON(`https://photon.komoot.io/api/?q=${encodeURIComponent(name)}&lat=${here[0]}&lon=${here[1]}&limit=10&lang=en`);
+      const j = await getJSON(`https://photon.komoot.io/api/?q=${encodeURIComponent(name)}&lat=${here[0]}&lon=${here[1]}&limit=10&lang=en&zoom=15&location_bias_scale=0.05`);
       out = (j.features || []).map(f => ({
         name: f.properties.name || [f.properties.housenumber, f.properties.street].filter(Boolean).join(' ') || title(q),
         street: f.properties.name ? f.properties.street : f.properties.city, lat: f.geometry.coordinates[1], lon: f.geometry.coordinates[0]
