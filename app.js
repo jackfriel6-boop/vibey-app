@@ -302,6 +302,7 @@ const Ears = {
   micOK: null, wakeBroken: false, toldBroken: false, held: false, latest: null, inGesture: false, quickFails: 0,
   lastError: '', starts: 0, results: 0,
   langs: ['en-IE', 'en-GB', 'en-US'], li: 0,
+  android: /Android/i.test(navigator.userAgent), haltedAt: 0,   // Chrome on Android: one sentence per listen, and it needs a pause between listens
   want() {
     if (!this.SR || Voice.speaking || document.hidden) return false;
     if (this.mode === 'command' || this.mode === 'confirm') return true;
@@ -311,18 +312,20 @@ const Ears = {
   halt() {
     this.gen++; clearTimeout(this.deb);
     if (this.rec) { try { this.rec.abort(); } catch { /* ignore */ } }
+    if (this.rec) this.haltedAt = Date.now();
     this.rec = null; this.running = false;
   },
   start() {
     if (this.running) return;
+    if (this.android && Date.now() - this.haltedAt < 450) { clearTimeout(this.wait); this.wait = setTimeout(() => this.sync(), 470); return; }
     const rec = new this.SR(), g = ++this.gen, t0 = Date.now(), gesture = this.inGesture;
-    rec.lang = this.langs[this.li]; rec.continuous = true; rec.interimResults = true; rec.maxAlternatives = 3;
+    rec.lang = this.langs[this.li]; rec.continuous = !this.android; rec.interimResults = true; rec.maxAlternatives = 3;
     rec.onstart = () => { this.starts++; if (g === this.gen) { this.micOK = true; if (gesture) this.wakeBroken = false; } };
     rec.onresult = e => {
       if (g !== this.gen) return;
       this.results++;
       let head = '';
-      for (let i = 0; i < e.results.length - 1; i++) head += e.results[i][0].transcript + ' ';
+      if (!this.android) for (let i = 0; i < e.results.length - 1; i++) head += e.results[i][0].transcript + ' ';   // Android repeats earlier words in each result
       const last = e.results[e.results.length - 1];
       const alts = []; for (let k = 0; k < last.length; k++) alts.push(head + last[k].transcript);
       this.latest = alts;
@@ -370,7 +373,7 @@ const Ears = {
     try { this.rec && this.rec.stop(); } catch { /* ignore */ }
     clearTimeout(this.deb); clearTimeout(this.tmo);
     if (this.latest) { const a = this.latest; this.deb = setTimeout(() => this.process(a), 700); }
-    else this.tmo = setTimeout(() => App.onSilence('command'), 1800);
+    else this.tmo = setTimeout(() => App.onSilence('command'), this.android ? 4000 : 1800);   // Android sends its result late
   }
 };
 
@@ -677,7 +680,10 @@ const App = {
     return Voice.say(say);
   },
   onSilence(mode) {
-    if (mode === 'command') { this.endListening(); Pulse.error(); Voice.say('I did not hear anything.'); }
+    if (mode === 'command') {
+      $('#heard').textContent = `Mic check: started ${Ears.starts}, heard ${Ears.results}${Ears.lastError ? ', ' + Ears.lastError : ''}`;
+      this.endListening(); Pulse.error(); Voice.say('I did not hear anything.');
+    }
     if (mode === 'confirm' && screen === 'confirm') this.answer(false, 'No answer, so I cancelled.');
   },
   startListening(held) {
