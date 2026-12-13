@@ -1,0 +1,140 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="theme-color" content="#000000">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<title>Vibey</title>
+<link rel="stylesheet" href="style.css?v=1">
+</head>
+<body>
+<div id="app" data-screen="start">
+
+  <header id="top">
+    <span class="logo" role="img" aria-label="Vibey">Vibey<svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="6" cy="12" r="4"/><path d="M13 3a12 12 0 0 1 0 18" fill="none" stroke-width="3.2" stroke-linecap="round"/></svg></span>
+    <span id="conn" class="pill">No cap</span>
+    <span id="batt" class="pill">Battery --</span>
+  </header>
+
+  <div id="capstrip" aria-hidden="true" hidden>
+    <svg viewBox="0 0 300 70">
+      <g id="motors">
+        <circle data-m="L"  cx="24"  cy="56" r="13"/><circle data-m="FL" cx="78"  cy="24" r="13"/>
+        <circle data-m="F"  cx="150" cy="12" r="13"/><circle data-m="FR" cx="222" cy="24" r="13"/>
+        <circle data-m="R"  cx="276" cy="56" r="13"/>
+      </g>
+    </svg>
+    <span id="capcap">Pretend cap</span>
+  </div>
+
+  <main>
+    <!-- 0. Tap to start (needed every visit: iPhone only allows sound after a tap) -->
+    <section data-s="start">
+      <button id="startBtn" class="whole">Tap anywhere to start Vibey</button>
+    </section>
+
+    <!-- 1. First run: permissions, one at a time -->
+    <section data-s="setup">
+      <h1 id="setupTitle" tabindex="-1">Welcome</h1>
+      <button id="setupBtn" class="huge">Continue</button>
+      <button id="setupSkip" class="small">Skip this step</button>
+    </section>
+
+    <!-- 2. Connect -->
+    <section data-s="connect">
+      <h1 tabindex="-1">Connect your cap</h1>
+      <button id="scanBtn" class="huge">Look for my cap</button>
+      <button id="pretendBtn" class="huge alt">Use the pretend cap</button>
+    </section>
+
+    <!-- 3. Home -->
+    <section data-s="home">
+      <h1 class="vh" tabindex="-1">Home</h1>
+      <button id="talkBtn" class="talk" aria-label="Hold to talk. Or tap once, then speak.">Hold to talk</button>
+      <div class="row">
+        <button id="padBtn" class="big">Buttons</button>
+        <button id="settingsBtn" class="big">Settings</button>
+      </div>
+    </section>
+
+    <!-- 4. Listening -->
+    <section data-s="listening">
+      <h1 tabindex="-1">Listening</h1>
+      <p class="hint">Say one instruction</p>
+      <button id="listenCancel" class="big">Cancel</button>
+    </section>
+
+    <!-- 5. Confirm -->
+    <section data-s="confirm">
+      <h1 id="confirmPlace" tabindex="-1">Place</h1>
+      <p id="confirmTime" class="hint"></p>
+      <button id="yesBtn" class="huge">Yes, start</button>
+      <button id="noBtn" class="huge alt">No</button>
+    </section>
+
+    <!-- 6. Guiding -->
+    <section data-s="guiding">
+      <button id="guideStop" class="whole" aria-label="Guiding. Tap to stop.">
+        <svg id="arrow" viewBox="0 0 100 100" aria-hidden="true"><path d="M50 6 L90 52 H64 V94 H36 V52 H10 Z"/></svg>
+        <span id="guideText">Straight on</span>
+        <span id="guideDist">0 m</span>
+        <span class="hint">Tap anywhere to stop</span>
+      </button>
+    </section>
+
+    <!-- 7. Arrived -->
+    <section data-s="arrived">
+      <h1 id="arrivedText" tabindex="-1">You have arrived</h1>
+      <button id="arrivedBtn" class="huge">Done</button>
+    </section>
+
+    <!-- No-voice path -->
+    <section data-s="pad" class="scroll">
+      <h1 tabindex="-1">Buttons</h1>
+      <button data-cmd="home" class="big">Take me home</button>
+      <form id="goForm">
+        <label for="goText">Go to a place</label>
+        <input id="goText" type="text" autocomplete="off" placeholder="For example: supermarket">
+        <button class="big">Go</button>
+      </form>
+      <div id="padPlaces"></div>
+      <button data-cmd="where" class="big">Where am I</button>
+      <button data-cmd="save" class="big">Save this place</button>
+      <button data-cmd="louder" class="big">Louder</button>
+      <button data-cmd="quieter" class="big">Quieter</button>
+      <button data-cmd="connect" class="big">Connect cap</button>
+      <button data-cmd="help" class="big">Help</button>
+      <button data-back class="big alt">Back</button>
+    </section>
+
+    <!-- 8. Settings -->
+    <section data-s="settings" class="scroll">
+      <h1 tabindex="-1">Settings</h1>
+      <div id="steppers"></div>
+      <div id="toggles"></div>
+      <h2>Saved places</h2>
+      <div id="placeList"></div>
+      <form id="saveForm">
+        <label for="saveName">Save where I am now as</label>
+        <input id="saveName" type="text" autocomplete="off" placeholder="For example: home">
+        <button class="big">Save this place</button>
+      </form>
+      <h2>Phone check</h2>
+      <ul id="check"></ul>
+      <button id="testPulses" class="big">Test every motor</button>
+      <button id="rerun" class="big">Run the welcome again</button>
+      <h2>Cap messages</h2>
+      <pre id="log" aria-label="Last messages sent to the cap"></pre>
+      <button data-back class="big alt">Back</button>
+    </section>
+  </main>
+
+  <footer>
+    <p id="status" role="status" aria-live="polite"></p>
+    <p id="heard" aria-hidden="true"></p>
+  </footer>
+</div>
+<script src="app.js?v=1"></script>
+</body>
+</html>
