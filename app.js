@@ -415,19 +415,29 @@ const sayMins = s => { const n = Math.max(1, Math.round(s / 60)); return `${n} m
 const Geo = {
   pos: null, at: 0, watching: false, sim: false,
   compassDeg: null, compassAcc: null, beta: null,
+  err: '',
   watch() {
     if (this.watching || !navigator.geolocation) return;
     this.watching = true;
-    navigator.geolocation.watchPosition(p => { if (!this.sim) { this.pos = p.coords; this.at = Date.now(); } }, () => { },
-      { enableHighAccuracy: true, maximumAge: 2000, timeout: 20000 });
+    navigator.geolocation.watchPosition(p => { if (!this.sim) { this.pos = p.coords; this.at = Date.now(); this.err = ''; } },
+      e => { this.err = ['', 'blocked', 'no position available', 'timed out'][e.code] || 'error'; if (e.code === 1) this.watching = false; },
+      { enableHighAccuracy: true, maximumAge: 2000, timeout: 30000 });
   },
+  /* The current position. Uses the running GPS watch if it has a fix from the last minute.
+     Otherwise asks once precisely, and if that times out (common indoors) once more coarsely. */
   now() {
-    return new Promise((ok, no) => {
-      if (this.pos && Date.now() - this.at < 15000) return ok(this.pos);
-      if (!navigator.geolocation) return no();
-      navigator.geolocation.getCurrentPosition(p => { this.pos = p.coords; this.at = Date.now(); this.watch(); ok(p.coords); }, no,
-        { enableHighAccuracy: true, timeout: 15000 });
-    });
+    const ask = (precise, ms) => new Promise((ok, no) => navigator.geolocation.getCurrentPosition(
+      p => { this.pos = p.coords; this.at = Date.now(); this.err = ''; ok(p.coords); }, no,
+      { enableHighAccuracy: precise, timeout: ms, maximumAge: precise ? 5000 : 60000 }));
+    if (this.pos && Date.now() - this.at < 60000) return Promise.resolve(this.pos);
+    if (!navigator.geolocation) return Promise.reject({ code: 2 });
+    this.watch();
+    return ask(true, 12000).catch(e => e.code === 1 ? Promise.reject(e) : ask(false, 15000))
+      .catch(e => { this.err = ['', 'blocked', 'no position available', 'timed out'][e.code] || 'error'; throw e; });
+  },
+  why(e) {                         // a spoken reason for a failed position
+    if (e && e.code === 1) return 'Location is blocked for this page. In iPhone Settings, open Apps, Safari, Location, and choose Allow. Then reload Vibey.';
+    return 'I am still waiting for a GPS position. Go outside or stand by a window, then ask again.';
   },
   compass() {
     if (this.listening) return; this.listening = true;
@@ -505,12 +515,13 @@ const Maps = {
         out = j.map(e => ({ name: e.name || title(q), street: e.address && e.address.road, lat: +e.lat, lon: +e.lon }));
       } catch { /* fall through to the name search */ }
     }
-    if (!out.length) {         // names and addresses
-      const j = await getJSON(`https://photon.komoot.io/api/?q=${encodeURIComponent(q)}&lat=${here[0]}&lon=${here[1]}&limit=10&lang=en`);
+    for (const name of kind ? [q] : [q, q.replace(/ (shop|store|supermarket|pub|cafe|restaurant)$/, '')]) {         // names and addresses
+      if (out.length) break;
+      const j = await getJSON(`https://photon.komoot.io/api/?q=${encodeURIComponent(name)}&lat=${here[0]}&lon=${here[1]}&limit=10&lang=en`);
       out = (j.features || []).map(f => ({
         name: f.properties.name || [f.properties.housenumber, f.properties.street].filter(Boolean).join(' ') || title(q),
         street: f.properties.name ? f.properties.street : f.properties.city, lat: f.geometry.coordinates[1], lon: f.geometry.coordinates[0]
-      }));
+      })).filter(p => metres(here, [p.lat, p.lon]) <= 8000);
     }
     out = out.filter(p => p.lat != null && p.lon != null);
     out.forEach(p => { p.d = metres(here, [p.lat, p.lon]); });
@@ -690,8 +701,8 @@ const App = {
     if (place === 'home' && !saved) return this.fail('Home is not saved yet. When you are at home, tell me: save this place as home.');
     Pulse.ok(); Voice.say(`Looking for ${saved ? saved.name : place}.`);
     let c;
-    try { c = await Geo.now(); } catch { return this.fail('I cannot find your position. Check that location is allowed.'); }
-    if (c.accuracy > 35) return this.fail('The GPS signal is too weak here to guide you safely. Try again out in the open.');
+    try { c = await Geo.now(); } catch (e) { return this.fail(Geo.why(e)); }
+    if (c.accuracy > 80) return this.fail('The GPS signal is too weak here to plan a route. Go outside or stand by a window, then ask again.');
     let cands;
     if (saved) cands = [{ name: saved.name, lat: saved.lat, lon: saved.lon, d: metres([c.latitude, c.longitude], [saved.lat, saved.lon]) }];
     else {
@@ -722,6 +733,7 @@ const App = {
       if (more) { Pulse.error(); Voice.say(`I will not guide you to ${d.name}. ${hz.refuse} Trying the next place.`); this.ci++; return this.offer(); }
       return this.fail(`I will not guide you to ${d.name}. ${hz.refuse}`);
     }
+    if (c.accuracy > 35) hz.warn.unshift(`your position is only known to about ${sayDist(c.accuracy)}, so the start of the route may be wrong`);
     const warn = hz.warn.length ? ` Warning: ${hz.warn.join(', and ')}.` : '';
     this.pending = { name: d.name, lat: d.lat, lon: d.lon, route };
     $('#confirmPlace').textContent = d.name + (d.street ? ', ' + d.street : '');
@@ -751,7 +763,7 @@ const App = {
   async where() {
     Pulse.ok(); setStatus('Finding where you are.');
     let c;
-    try { c = await Geo.now(); } catch { return this.fail('I cannot find your position. Check that location is allowed.'); }
+    try { c = await Geo.now(); } catch (e) { return this.fail(Geo.why(e)); }
     const acc = c.accuracy > 25 ? ` The GPS is weak, so this may be wrong by ${sayDist(c.accuracy)}.` : '';
     if (!Guide.on) { show('map'); $('#mapText').textContent = 'Finding the street name…'; setTimeout(() => MapView.here('mapBig', c, 17), 60); }
     const tell = t => { $('#mapText').textContent = t; return Voice.say(t); };
@@ -963,7 +975,7 @@ const Setup = {
     {
       title: 'Location', button: 'Allow location',
       say: 'Location. Tap the middle of the screen, then choose Allow.',
-      run: () => Geo.now().then(() => 'Location on.', () => 'Location is blocked. I cannot guide you until it is allowed.')
+      run: () => Geo.now().then(() => 'Location on.', e => e && e.code === 1 ? 'Location is blocked. I cannot guide you until it is allowed.' : 'Location is allowed, but there is no GPS position yet.')
     },
     {
       title: 'Compass', button: 'Allow the compass',
@@ -1026,7 +1038,7 @@ const Settings = {
       `Mic detail: started ${Ears.starts} times, heard ${Ears.results} results, mode ${Ears.mode}, ${Ears.running ? 'open now' : 'closed now'}, last error: ${Ears.lastError || 'none'}`,
       'Hey Vibey: ' + (!Ears.SR || Ears.wakeBroken ? 'not available here' : S.wake ? 'on' : 'off'),
       'Voice: ElevenLabs. Sentences saved on this phone: ' + Natural.mem.size,
-      'GPS: ' + (c ? `${c.latitude.toFixed(5)}, ${c.longitude.toFixed(5)}, accurate to ${Math.round(c.accuracy)} m` : 'no position yet'),
+      'GPS: ' + (c ? `${c.latitude.toFixed(5)}, ${c.longitude.toFixed(5)}, accurate to ${Math.round(c.accuracy)} m, ${Math.round((Date.now() - Geo.at) / 1000)} s old` : 'no position yet') + (Geo.err ? ` (last problem: ${Geo.err})` : ''),
       'Map check: ' + (Settings.mapCheck || 'not run yet'),
       'Compass: ' + (Geo.compassDeg == null ? 'no reading yet' : Math.round(Geo.compassDeg) + '°' + (Geo.compassAcc != null ? `, accurate to ${Math.round(Geo.compassAcc)}°` : '')),
       'Facing, as used for guiding: ' + (h => h ? `${Math.round(h.deg)}° from ${h.src}` : 'not trusted right now')(Geo.heading()),

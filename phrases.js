@@ -2,6 +2,10 @@
    so they play with no signal. Safety messages come first. Generated from app.js: if you add a
    fixed sentence there, add it here too. */
 window.VIBEY_PHRASES = [
+  "Location is blocked for this page. In iPhone Settings, open Apps, Safari, Location, and choose Allow. Then reload Vibey.",
+  "I am still waiting for a GPS position. Go outside or stand by a window, then ask again.",
+  "The GPS signal is too weak here to plan a route. Go outside or stand by a window, then ask again.",
+  "Location is allowed, but there is no GPS position yet.",
   "GPS weak. Stop.",
   "I cannot tell which way you are facing. Hold the phone flat, pointing ahead, or walk on.",
   "I could not check the route for water just now. Try again in a minute.",
@@ -12,7 +16,6 @@ window.VIBEY_PHRASES = [
   "Practice walk. No GPS is used.",
   "Stopped.",
   "The GPS is back.",
-  "The GPS signal is too weak here to guide you safely. Try again out in the open.",
   "The GPS signal is too weak to save this place accurately. Try again out in the open.",
   "The GPS signal is weak. Stop and wait.",
   "The route goes onto or beside a pier or slipway, with open water.",
@@ -39,7 +42,6 @@ window.VIBEY_PHRASES = [
   "Home.",
   "I am not guiding you anywhere.",
   "I cannot find your position, so I did not save it.",
-  "I cannot find your position. Check that location is allowed.",
   "I could not reach the map. Check your internet connection.",
   "I did not hear anything.",
   "I will speak.",
