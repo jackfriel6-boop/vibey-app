@@ -12,7 +12,7 @@
    The app calls:  GET /say?t=Turn%20left.     speech, generated once then cached
                    GET /ask?t=I%20need%20milk   turns a free sentence into one app action */
 
-const ACTIONS = ['go', 'home', 'where', 'stop', 'save', 'louder', 'quieter', 'connect', 'repeat', 'howfar', 'whatnext', 'help', 'answer', 'none'];
+const ACTIONS = ['go', 'point', 'home', 'where', 'stop', 'save', 'louder', 'quieter', 'connect', 'repeat', 'howfar', 'whatnext', 'help', 'answer', 'none'];
 const KINDS = 'supermarket, shop, pharmacy, cafe, pub, restaurant, bank, atm, post office, bus stop, train station, tram stop, hospital, doctor, dentist, library, park, toilets, church, bakery, butcher, gym, hotel, taxi rank';
 const BRAIN = `You are the language part of Vibey, a navigation aid for blind and deafblind pedestrians.
 You receive ONE spoken request. Reply with ONLY a JSON object, no other text:
@@ -20,6 +20,7 @@ You receive ONE spoken request. Reply with ONLY a JSON object, no other text:
 
 Actions:
 - "go": the person wants to walk somewhere. "place" is either one of these kinds of place (${KINDS}) or the exact name or address they said. If they describe a need, pick the kind that meets it: "I need milk" is supermarket, "I need cash" is atm, "I feel sick" is pharmacy.
+- "point": the person asks where a place is or which way it is, without asking to be taken there ("where is the bus stop", "which way is the pharmacy"). "place" as for "go".
 - "home": take them home.
 - "where": they ask where they are.
 - "stop": stop or cancel guiding.

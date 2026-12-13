@@ -27,7 +27,6 @@ window.VIBEY_PHRASES = [
   "All map checks passed.",
   "Already at the loudest.",
   "Already at the quietest.",
-  "Ask me to take you to a place or home. Or say: where am I, how far, what is next, repeat, save this place, stop, louder, quieter, or connect.",
   "Buttons.",
   "Cancelled.",
   "Compass on.",
@@ -88,5 +87,8 @@ window.VIBEY_PHRASES = [
   "front left",
   "front right",
   "left",
-  "right"
+  "right",
+  "I have stopped pointing.",
+  "Ask me where a place is first.",
+  "Ask me to take you to a place, or ask where a place is and I will point to it. Or say: where am I, how far, what is next, repeat, save this place, stop, louder, quieter, or connect."
 ];
