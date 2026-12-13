@@ -472,7 +472,7 @@ async function getJSON(url, opts = {}, ms = 14000) {
 /* Overpass answers questions about map tags. The free servers are often busy, so try three in turn. */
 async function overpass(q) {
   let err;
-  for (const host of ['overpass-api.de', 'overpass.private.coffee', 'overpass.kumi.systems']) {
+  for (const host of ['overpass.openstreetmap.fr', 'overpass-api.de', 'overpass.private.coffee']) {
     try {
       const j = await getJSON(`https://${host}/api/interpreter`, { method: 'POST', headers: { 'Content-Type': 'application/x-www-form-urlencoded' }, body: 'data=' + encodeURIComponent(q) }, 9000);
       if (j && Array.isArray(j.elements)) return j;
@@ -509,9 +509,15 @@ const Maps = {
         if (out.length) break;
       }
     }
-    if (!out.length) {         // names and addresses, and the spare for kinds when Overpass is busy
-      const tag = kind && /^\w+=\w+$/.test(kind) ? '&osm_tag=' + kind.replace('=', ':') : '';
-      const j = await getJSON(`https://photon.komoot.io/api/?q=${encodeURIComponent(q)}&lat=${here[0]}&lon=${here[1]}&limit=10&lang=en${tag}`);
+    if (kind && !out.length) { // spare for kinds of place when Overpass is busy: Nominatim, inside a box about 3 km each way
+      const dLat = 3000 / 110540, dLon = 3000 / (111320 * Math.cos(rad(here[0])));
+      try {
+        const j = await getJSON(`https://nominatim.openstreetmap.org/search?format=jsonv2&q=${encodeURIComponent(q)}&viewbox=${here[1] - dLon},${here[0] + dLat},${here[1] + dLon},${here[0] - dLat}&bounded=1&limit=20&addressdetails=1`, { headers: { 'Accept-Language': 'en' } });
+        out = j.map(e => ({ name: e.name || title(q), street: e.address && e.address.road, lat: +e.lat, lon: +e.lon }));
+      } catch { /* fall through to the name search */ }
+    }
+    if (!out.length) {         // names and addresses
+      const j = await getJSON(`https://photon.komoot.io/api/?q=${encodeURIComponent(q)}&lat=${here[0]}&lon=${here[1]}&limit=10&lang=en`);
       out = (j.features || []).map(f => ({
         name: f.properties.name || [f.properties.housenumber, f.properties.street].filter(Boolean).join(' ') || title(q),
         street: f.properties.name ? f.properties.street : f.properties.city, lat: f.geometry.coordinates[1], lon: f.geometry.coordinates[0]
