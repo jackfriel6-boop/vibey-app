@@ -67,3 +67,8 @@ footer{padding:6px 12px 10px;border-top:3px solid var(--line);min-height:76px}
 #app[data-screen=listening] .hint{margin-bottom:auto}
 #app[data-screen=arrived] h1,#app[data-screen=confirm] h1{font-size:48px}
 @media (prefers-reduced-motion:reduce){*{transition:none!important}}
+
+.warn{margin:0;font-size:22px;font-weight:800;color:#ffd60a}.warn:empty{display:none}
+.credit{font-size:15px;opacity:.8}
+#guideStop{touch-action:none}
+[hidden]{display:none!important}

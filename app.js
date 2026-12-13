@@ -1,4 +1,4 @@
-/* Vibey companion app. Step 1: voice, screens and the pretend cap.
+/* Vibey companion app. Steps 1 and 2: voice, screens, pretend cap, maps and guiding.
    Plain JavaScript, no build step. Sections:
    1 settings  2 screens  3 voice out  4 cap + pretend cap  5 voice in
    6 commands  7 actions  8 guiding  9 first run  10 settings screen  11 wiring */
@@ -41,6 +41,9 @@ function show(name) {
   if (name === 'pad') renderPadPlaces();
 }
 function setStatus(t) { $('#status').textContent = t; }
+/* With speech on, the status line is silent text, so VoiceOver does not talk over the app.
+   With speech off, it becomes a live region, so VoiceOver and braille displays announce every message. */
+function liveMode() { $('#status').setAttribute('aria-live', S.speak ? 'off' : 'assertive'); }
 function showHeard(t) { $('#heard').textContent = t ? 'Heard: ' + t : ''; }
 
 /* ---------- 3. Voice out ---------- */
@@ -81,6 +84,7 @@ const Voice = {
   },
   _one(text) {
     setStatus(text);
+    if (text.split(' ').length > 2) this.last = text;
     const entry = { text: norm(text), t1: Infinity };
     this.recent.push(entry);
     if (this.recent.length > 8) this.recent.shift();
@@ -90,7 +94,7 @@ const Voice = {
       const words = text.split(/\s+/).length;
       const rate = [0.7, 0.85, 1, 1.2, 1.4][S.speed - 1];
       let timer;
-      if (!S.speak || !window.speechSynthesis) { timer = setTimeout(end, 250); return; }
+      if (!S.speak || !window.speechSynthesis) { timer = setTimeout(end, 400 + words * 380); return; }   // time for VoiceOver to read it
       timer = setTimeout(end, 2500 + words * 600 / rate);   // iPhone sometimes never fires "end"
       try {
         const u = this.keep = new SpeechSynthesisUtterance(text);
@@ -197,7 +201,11 @@ const Pretend = {
     }
     if (navigator.vibrate) navigator.vibrate(Array.from({ length: count * 2 - 1 }, () => ms));   // Android only
     // Speak the motor name, but only when the app is not already saying something.
-    setTimeout(() => { if (S.capSays && !Voice.speaking && screen !== 'listening') Voice.say(this.names[dir]); }, 60);
+    setTimeout(() => {
+      if (!S.capSays || !S.speak || Voice.speaking || screen === 'listening') return;
+      if (dir === this.lastSaid && Date.now() - this.lastAt < 15000) return;
+      this.lastSaid = dir; this.lastAt = Date.now(); Voice.say(this.names[dir]);
+    }, 60);
   }
 };
 setInterval(() => { if (Cap.kind === 'pretend' && Pretend.battery > 5) { Pretend.battery--; Cap.onStatus('B,' + Pretend.battery); } }, 5 * 60e3);
@@ -222,7 +230,7 @@ function isEcho(t) {
   for (const r of Voice.recent) {
     if (now < r.t1) return true;                                   // still speaking
     const age = now - r.t1;
-    if (age < 1200 && (' ' + r.text + ' ').includes(' ' + t + ' ')) return true;   // tail of the reply
+    if (age < 1200 && w.length >= 2 && (' ' + r.text + ' ').includes(' ' + t + ' ')) return true;   // tail of the reply
     if (age < 6000 && w.length >= 4) {
       const said = new Set(r.text.split(' '));
       if (w.filter(x => said.has(x)).length / w.length >= 0.7) return true;
@@ -316,47 +324,190 @@ function parse(t) {
   let m;
   if (/^(stop|cancel|halt|end)( (it|now|guiding|navigation|the route|route))?$/.test(t)) return { c: 'stop' };
   if (/^(take|bring|guide|get|walk) me (back )?(to )?(my )?home$|^(go|navigate|walk) (back )?home$/.test(t)) return { c: 'home' };
-  if ((m = t.match(/^(?:take|bring|guide|get|walk) me to (?:the |a |an |my )?(.+)$/) ||
-           t.match(/^(?:go|navigate|directions|walk) to (?:the |a |an |my )?(.+)$/))) return { c: 'go', place: m[1] };
+  if ((m = t.match(/^(?:take|bring|guide|get|walk) me to (?:the |a |an |my )?(?:nearest |closest )?(.+)$/) ||
+           t.match(/^(?:go|navigate|directions|walk) to (?:the |a |an |my )?(?:nearest |closest )?(.+)$/))) return { c: 'go', place: m[1] };
   if (/^where am i( now)?$|^where are we$|^whats my location$/.test(t)) return { c: 'where' };
   if ((m = t.match(/^save (?:this|the|my) (?:place|location|spot)(?: as (?:my )?(.+))?$/))) return { c: 'save', name: m[1] || '' };
   if (/^(louder|volume up|speak up|speak louder)$/.test(t)) return { c: 'louder' };
   if (/^(quieter|quiet|volume down|softer|speak quieter)$/.test(t)) return { c: 'quieter' };
   if (/^(connect|reconnect)( (to )?(the |my )?(cap|vibey))?$/.test(t)) return { c: 'connect' };
+  if (/^(repeat|repeat that|say that again|again|what did you say)$/.test(t)) return { c: 'repeat' };
+  if (/^how far( is it| to go| now| left)?$|^how long( to go| left)?$/.test(t)) return { c: 'howfar' };
+  if (/^(whats|what is) next$|^next turn$/.test(t)) return { c: 'whatnext' };
   if (/^(help|what can i say)$/.test(t)) return { c: 'help' };
   return null;
 }
 const YES = /^(yes|yeah|yep|yup|yes please|correct|go|start|ok|okay|sure)$/;
 const NO = /^(no|nope|no thanks|cancel|stop|wrong)$/;
+const NEXT = /^(next|next one|next place|another|another one|other|the other one)$/;
 const title = s => s.replace(/\b[a-z]/g, c => c.toUpperCase());
 
-/* ---------- 7. Actions ---------- */
+/* ---------- 7. Position, compass and maps ---------- */
+const R = 6371000, rad = d => d * Math.PI / 180, deg = r => r * 180 / Math.PI;
+function metres(a, b) {            // distance between [lat, lon] pairs
+  const dLat = rad(b[0] - a[0]), dLon = rad(b[1] - a[1]);
+  const h = Math.sin(dLat / 2) ** 2 + Math.cos(rad(a[0])) * Math.cos(rad(b[0])) * Math.sin(dLon / 2) ** 2;
+  return 2 * R * Math.asin(Math.sqrt(h));
+}
+function bearing(a, b) {           // compass bearing from a to b, 0 = north
+  const y = Math.sin(rad(b[1] - a[1])) * Math.cos(rad(b[0]));
+  const x = Math.cos(rad(a[0])) * Math.sin(rad(b[0])) - Math.sin(rad(a[0])) * Math.cos(rad(b[0])) * Math.cos(rad(b[1] - a[1]));
+  return (deg(Math.atan2(y, x)) + 360) % 360;
+}
+const sayDist = m => m < 95 ? `${Math.max(5, Math.round(m / 5) * 5)} metres` : m < 950 ? `${Math.round(m / 10) * 10} metres` : `${(m / 1000).toFixed(1)} kilometres`;
+const sayMins = s => { const n = Math.max(1, Math.round(s / 60)); return `${n} minute${n === 1 ? '' : 's'}`; };
+
 const Geo = {
-  pos: null, heading: null, watching: false,
+  pos: null, at: 0, watching: false, sim: false,
+  compassDeg: null, compassAcc: null, beta: null,
   watch() {
     if (this.watching || !navigator.geolocation) return;
     this.watching = true;
-    navigator.geolocation.watchPosition(p => { this.pos = p.coords; }, () => { this.watching = false; },
-      { enableHighAccuracy: true, maximumAge: 5000, timeout: 20000 });
+    navigator.geolocation.watchPosition(p => { if (!this.sim) { this.pos = p.coords; this.at = Date.now(); } }, () => { },
+      { enableHighAccuracy: true, maximumAge: 2000, timeout: 20000 });
   },
   now() {
     return new Promise((ok, no) => {
-      if (this.pos) return ok(this.pos);
+      if (this.pos && Date.now() - this.at < 15000) return ok(this.pos);
       if (!navigator.geolocation) return no();
-      navigator.geolocation.getCurrentPosition(p => { this.pos = p.coords; ok(p.coords); }, no, { enableHighAccuracy: true, timeout: 12000 });
+      navigator.geolocation.getCurrentPosition(p => { this.pos = p.coords; this.at = Date.now(); this.watch(); ok(p.coords); }, no,
+        { enableHighAccuracy: true, timeout: 15000 });
     });
   },
   compass() {
-    window.addEventListener('deviceorientationabsolute', e => { if (e.alpha != null && this.src !== 'webkit') this.heading = (360 - e.alpha) % 360; });
+    if (this.listening) return; this.listening = true;
     window.addEventListener('deviceorientation', e => {
-      if (e.webkitCompassHeading != null) { this.src = 'webkit'; this.heading = e.webkitCompassHeading; }   // iPhone
-      else if (e.absolute && e.alpha != null) this.heading = (360 - e.alpha) % 360;
+      this.beta = e.beta;
+      if (e.webkitCompassHeading != null) { this.compassDeg = e.webkitCompassHeading; this.compassAcc = e.webkitCompassAccuracy; }   // iPhone
+      else if (e.absolute && e.alpha != null) this.compassDeg = (360 - e.alpha) % 360;
     });
+    window.addEventListener('deviceorientationabsolute', e => { if (e.alpha != null && this.compassAcc == null) { this.beta = e.beta; this.compassDeg = (360 - e.alpha) % 360; } });
+  },
+  /* Which way is the person facing? Returns null when we do not trust any source,
+     and then the app gives no left or right pulses at all.
+     Walking: the direction of travel from GPS (works with the phone in a pocket).
+     Standing: the compass, only if it reports itself accurate and the phone is held
+     roughly flat with its top pointing ahead. */
+  heading() {
+    const c = this.pos;
+    if (c && c.speed != null && c.speed >= 0.7 && c.heading != null && !isNaN(c.heading)) return { deg: c.heading, src: 'walking' };
+    const accOK = this.compassAcc == null || (this.compassAcc >= 0 && this.compassAcc <= 40);
+    const flat = this.beta == null || (this.beta > -20 && this.beta < 75);
+    if (this.compassDeg != null && accOK && flat) return { deg: this.compassDeg, src: 'compass' };
+    return null;
   }
 };
 
+async function getJSON(url, opts = {}, ms = 14000) {
+  const ac = new AbortController(), t = setTimeout(() => ac.abort(), ms);
+  try { const r = await fetch(url, { ...opts, signal: ac.signal }); if (!r.ok) throw new Error('HTTP ' + r.status); return await r.json(); }
+  finally { clearTimeout(t); }
+}
+const overpass = q => getJSON('https://overpass-api.de/api/interpreter', {
+  method: 'POST', headers: { 'Content-Type': 'application/x-www-form-urlencoded' }, body: 'data=' + encodeURIComponent(q)
+}, 20000);
+
+/* All map data is OpenStreetMap. Search: Overpass (kinds of place) and Photon (names).
+   Routes: Valhalla walking routes, with OSRM walking as a spare. */
+const Maps = {
+  kinds: {
+    supermarket: 'shop=supermarket', shop: 'shop~"^(convenience|supermarket)$"', 'corner shop': 'shop=convenience', shops: 'shop~"^(convenience|supermarket)$"',
+    pharmacy: 'amenity=pharmacy', chemist: 'amenity=pharmacy', cafe: 'amenity=cafe', 'coffee shop': 'amenity=cafe', coffee: 'amenity=cafe',
+    pub: 'amenity=pub', restaurant: 'amenity=restaurant', bank: 'amenity=bank', atm: 'amenity=atm', 'cash machine': 'amenity=atm',
+    'post office': 'amenity=post_office', 'bus stop': 'highway=bus_stop', 'train station': 'railway~"^(station|halt)$"', station: 'railway~"^(station|halt)$"',
+    'tram stop': 'railway=tram_stop', 'luas stop': 'railway=tram_stop', luas: 'railway=tram_stop', hospital: 'amenity=hospital', doctor: 'amenity~"^(doctors|clinic)$"', doctors: 'amenity~"^(doctors|clinic)$"',
+    library: 'amenity=library', park: 'leisure=park', toilet: 'amenity=toilets', toilets: 'amenity=toilets', church: 'amenity=place_of_worship',
+    bakery: 'shop=bakery', butcher: 'shop=butcher', gym: 'leisure=fitness_centre', hotel: 'tourism=hotel', dentist: 'amenity=dentist', 'taxi rank': 'amenity=taxi'
+  },
+  /* Nearest matches first. Each: {name, street, lat, lon, d}. */
+  async find(q, c) {
+    const here = [c.latitude, c.longitude], kind = this.kinds[q];
+    let out = [];
+    if (kind) {
+      for (const radius of [1500, 5000]) {
+        const j = await overpass(`[out:json][timeout:15];nwr(around:${radius},${here[0]},${here[1]})[${kind}];out center tags 40;`);
+        out = (j.elements || []).map(e => ({
+          name: (e.tags && e.tags.name) || title(q), street: e.tags && e.tags['addr:street'],
+          lat: e.lat != null ? e.lat : e.center && e.center.lat, lon: e.lon != null ? e.lon : e.center && e.center.lon
+        }));
+        if (out.length) break;
+      }
+    } else {
+      const j = await getJSON(`https://photon.komoot.io/api/?q=${encodeURIComponent(q)}&lat=${here[0]}&lon=${here[1]}&limit=10&lang=en`);
+      out = (j.features || []).map(f => ({
+        name: f.properties.name || [f.properties.housenumber, f.properties.street].filter(Boolean).join(' ') || title(q),
+        street: f.properties.name ? f.properties.street : f.properties.city, lat: f.geometry.coordinates[1], lon: f.geometry.coordinates[0]
+      }));
+    }
+    out = out.filter(p => p.lat != null && p.lon != null);
+    out.forEach(p => { p.d = metres(here, [p.lat, p.lon]); });
+    return out.filter(p => p.d <= 8000).sort((a, b) => a.d - b.d).slice(0, 5);
+  },
+  decode(str, prec = 1e6) {        // Valhalla's packed route shape
+    const pts = []; let i = 0, lat = 0, lon = 0;
+    const next = () => { let r = 0, s = 0, b; do { b = str.charCodeAt(i++) - 63; r |= (b & 31) << s; s += 5; } while (b >= 32); return r & 1 ? ~(r >> 1) : r >> 1; };
+    while (i < str.length) { lat += next(); lon += next(); pts.push([lat / prec, lon / prec]); }
+    return pts;
+  },
+  build(pts, mans, secs) {
+    const cum = [0]; for (let i = 1; i < pts.length; i++) cum.push(cum[i - 1] + metres(pts[i - 1], pts[i]));
+    return { pts, cum, total: cum[cum.length - 1], secs, mans: mans.map(m => ({ s: cum[Math.min(m.i, cum.length - 1)], text: m.text })).filter(m => m.s > 5) };
+  },
+  /* Walking route between two [lat, lon] points. Throws {ferry:true} if the only way uses a boat. */
+  async route(a, b) {
+    try {
+      const req = { locations: [{ lat: a[0], lon: a[1] }, { lat: b[0], lon: b[1] }], costing: 'pedestrian', costing_options: { pedestrian: { use_ferry: 0 } }, units: 'kilometers', language: 'en-GB' };
+      const j = await getJSON('https://valhalla1.openstreetmap.de/route?json=' + encodeURIComponent(JSON.stringify(req)));
+      const leg = j.trip.legs[0];
+      if (leg.maneuvers.some(m => m.type === 28 || m.type === 29)) throw { ferry: true };
+      const mans = leg.maneuvers.filter(m => m.type > 6).map(m => ({ i: m.begin_shape_index, text: m.instruction }));   // skip "start" and "arrive"
+      return this.build(this.decode(leg.shape), mans, j.trip.summary.time);
+    } catch (e) {
+      if (e && e.ferry) throw e;
+      const j = await getJSON(`https://routing.openstreetmap.de/routed-foot/route/v1/foot/${a[1]},${a[0]};${b[1]},${b[0]}?overview=full&geometries=geojson&steps=true`);
+      const r = j.routes[0], pts = r.geometry.coordinates.map(p => [p[1], p[0]]);
+      let i = 0; const mans = [];
+      for (const s of r.legs[0].steps) {
+        if (s.mode === 'ferry') throw { ferry: true };
+        const mv = s.maneuver;
+        if (mv.type !== 'depart' && mv.type !== 'arrive' && mv.modifier && mv.modifier !== 'straight')
+          mans.push({ i, text: `${mv.modifier === 'uturn' ? 'Turn around' : (mv.modifier.startsWith('slight') ? 'Bear ' : 'Turn ') + mv.modifier.replace(/slight |sharp /, '')}${s.name ? ' onto ' + s.name : ''}.` });
+        i += s.geometry.coordinates.length - 1;
+      }
+      return this.build(pts, mans, r.duration);
+    }
+  },
+  /* Look along the route for places a wrong step would be dangerous.
+     refuse: the app will not guide this route. warn: spoken before the person says yes. */
+  async hazards(route) {
+    const step = Math.max(1, Math.ceil(route.pts.length / 70));
+    const line = route.pts.filter((p, i) => i % step === 0 || i === route.pts.length - 1).map(p => p[0].toFixed(5) + ',' + p[1].toFixed(5)).join(',');
+    let j;
+    try {
+      j = await overpass(`[out:json][timeout:15];(
+        way(around:6,${line})[man_made~"^(pier|breakwater|groyne)$"];
+        way(around:6,${line})[leisure~"^(slipway|marina)$"];
+        nwr(around:15,${line})[natural~"^(water|coastline|cliff|bay)$"];
+        way(around:15,${line})[waterway~"^(river|canal|dock|stream)$"];
+        way(around:15,${line})[man_made=quay];
+        node(around:12,${line})[railway~"^(level_crossing|crossing|tram_level_crossing|tram_crossing)$"];
+        way(around:8,${line})[railway=tram];
+      );out tags 60;`);
+    } catch { return { checked: false, warn: ['I could not check this route for water or railways, so take extra care'] }; }
+    const tags = (j.elements || []).map(e => e.tags || {});
+    const has = f => tags.some(f);
+    if (has(t => /^(pier|breakwater|groyne)$/.test(t.man_made) || /^(slipway|marina)$/.test(t.leisure)))
+      return { checked: true, refuse: 'The route goes onto or beside a pier or slipway, with open water.', warn: [] };
+    const warn = [];
+    if (has(t => t.natural || t.waterway || t.man_made === 'quay')) warn.push('this route passes close to water');
+    if (has(t => t.railway)) warn.push('this route crosses or follows a railway or tram line');
+    return { checked: true, warn };
+  }
+};
+
+/* ---------- 7b. Actions ---------- */
 const App = {
-  pending: null,
+  pending: null, cands: [], ci: 0, job: 0,
   /* A cleaned-up phrase arrived from the microphone. */
   onHeard(clean) {
     const mode = Ears.mode;
@@ -373,6 +524,7 @@ const App = {
     } else if (mode === 'confirm') {
       if (clean.some(t => YES.test(t))) this.answer(true);
       else if (clean.some(t => NO.test(t))) this.answer(false);
+      else if (clean.some(t => NEXT.test(t))) this.nextPlace();
     }
   },
   onSilence(mode) {
@@ -402,44 +554,81 @@ const App = {
   run(cmd) {
     switch (cmd.c) {
       case 'go': return this.go(cmd.place);
-      case 'home': return this.goHome();
+      case 'home': return this.go('home');
       case 'where': return this.where();
       case 'stop': return this.stop();
       case 'save': return this.savePlace(cmd.name);
       case 'louder': case 'quieter': return this.loudness(cmd.c === 'louder' ? 1 : -1);
       case 'connect': return this.connect();
-      case 'help': Pulse.ok(); return Voice.say('You can ask me to guide you to a place or home, ask where you are, save this place, stop, louder, quieter, or connect.');
+      case 'repeat': return Voice.say(Voice.last || 'Nothing to repeat.');
+      case 'howfar': return Guide.on ? Voice.say(Guide.howFar()) : Voice.say('I am not guiding you anywhere.');
+      case 'whatnext': return Guide.on ? Voice.say(Guide.whatNext()) : Voice.say('I am not guiding you anywhere.');
+      case 'help': Pulse.ok(); return Voice.say('Ask me to take you to a place or home. Or say: where am I, how far, what is next, repeat, save this place, stop, louder, quieter, or connect.');
     }
   },
-  go(place) {
+  fail(msg) { Pulse.error(); if (!['home', 'pad', 'settings'].includes(screen)) show('home'); return Voice.say(msg); },
+  async go(place) {
     place = norm(place);
-    if (place === 'home') return this.goHome();
-    const saved = S.places.find(p => norm(p.name) === place);
-    // Step 1 has no map yet: every destination gets the same short practice route.
-    this.propose({ name: saved ? saved.name : title(place), mins: 1, practice: true });
-  },
-  goHome() {
-    const home = S.places.find(p => norm(p.name) === 'home');
-    if (!home) { Pulse.error(); return Voice.say('Home is not saved yet. When you are at home, tell me: save this place as home.'); }
-    this.propose({ name: 'Home', mins: 1, practice: true });
-  },
-  propose(dest) {
     if (Guide.on) Guide.end();
-    this.pending = dest;
-    $('#confirmPlace').textContent = dest.name;
-    $('#confirmTime').textContent = `About ${dest.mins} minute${dest.mins === 1 ? '' : 's'} on foot` + (dest.practice ? ' (practice route)' : '');
-    show('confirm'); Pulse.ok();
-    Ears.mode = 'confirm';
-    Voice.say(`${dest.name}. ${dest.practice ? 'Practice route, about' : 'About'} ${dest.mins} minute${dest.mins === 1 ? '' : 's'} on foot. Shall I start?`)
-      .then(() => { if (screen === 'confirm') Ears.listen('confirm', 12); });
+    const job = ++this.job;
+    const saved = S.places.find(p => norm(p.name) === place);
+    if (place === 'home' && !saved) return this.fail('Home is not saved yet. When you are at home, tell me: save this place as home.');
+    Pulse.ok(); Voice.say(`Looking for ${saved ? saved.name : place}.`);
+    let c;
+    try { c = await Geo.now(); } catch { return this.fail('I cannot find your position. Check that location is allowed.'); }
+    if (c.accuracy > 35) return this.fail('The GPS signal is too weak here to guide you safely. Try again out in the open.');
+    let cands;
+    if (saved) cands = [{ name: saved.name, lat: saved.lat, lon: saved.lon, d: metres([c.latitude, c.longitude], [saved.lat, saved.lon]) }];
+    else {
+      try { cands = await Maps.find(place, c); } catch { return this.fail('I could not reach the map. Check your internet connection.'); }
+    }
+    if (job !== this.job) return;
+    if (!cands.length) return this.fail(`I could not find ${place} near you.`);
+    this.cands = cands; this.ci = 0;
+    return this.offer();
+  },
+  /* Work out the route to the current candidate, check it, then ask yes or no. */
+  async offer() {
+    const job = ++this.job, d = this.cands[this.ci], more = this.cands.length - this.ci - 1;
+    const tail = more ? ' Say next for another place.' : '';
+    let c, route, hz;
+    try {
+      c = await Geo.now();
+      if (d.d < 20) return this.fail(`You are already at ${d.name}.`);
+      route = await Maps.route([c.latitude, c.longitude], [d.lat, d.lon]);
+      hz = await Maps.hazards(route);
+    } catch (e) {
+      if (job !== this.job) return;
+      return this.fail(e && e.ferry ? `I can only reach ${d.name} by boat, so I will not guide you there.` : `I could not find a walking route to ${d.name}.`);
+    }
+    if (job !== this.job) return;
+    if (route.total > 6000) return this.fail(`${d.name} is ${sayDist(route.total)} away. That is too far for me to guide on foot.`);
+    if (hz.refuse) {
+      if (more) { Pulse.error(); Voice.say(`I will not guide you to ${d.name}. ${hz.refuse} Trying the next place.`); this.ci++; return this.offer(); }
+      return this.fail(`I will not guide you to ${d.name}. ${hz.refuse}`);
+    }
+    const warn = hz.warn.length ? ` Warning: ${hz.warn.join(', and ')}.` : '';
+    this.pending = { name: d.name, lat: d.lat, lon: d.lon, route };
+    $('#confirmPlace').textContent = d.name + (d.street ? ', ' + d.street : '');
+    $('#confirmTime').textContent = `${sayDist(route.total)}, about ${sayMins(route.secs)} on foot`;
+    $('#confirmWarn').textContent = warn.trim();
+    $('#nextBtn').hidden = !more;
+    show('confirm'); Pulse.ok(); Ears.mode = 'confirm';
+    Voice.say(`${d.name}${d.street ? ', on ' + d.street : ''}. ${sayDist(route.total)}, about ${sayMins(route.secs)} on foot.${warn} Shall I start?${tail}`, { now: true })
+      .then(() => { if (screen === 'confirm' && job === this.job) Ears.listen('confirm', 15); });
+  },
+  nextPlace() {
+    if (this.ci >= this.cands.length - 1) return Voice.say('That was the last one. Shall I start?').then(() => Ears.listen('confirm', 15));
+    Ears.sleep(); this.ci++; Pulse.ok(); Voice.say('Next place.'); this.offer();
   },
   answer(yes, why) {
-    Ears.sleep();
+    Ears.sleep(); this.job++;
     const dest = this.pending; this.pending = null;
     if (yes && dest) return Guide.start(dest);
     show('home'); Pulse.stopped(); Voice.say(why || 'Cancelled.');
   },
   stop() {
+    this.job++;
     if (Guide.on) { Guide.end(); show('home'); Pulse.stopped(); return Voice.say('Stopped.', { now: true }); }
     if (screen === 'confirm') return this.answer(false);
     Cap.stop(); Voice.say('Nothing to stop.');
@@ -447,21 +636,23 @@ const App = {
   async where() {
     Pulse.ok(); setStatus('Finding where you are.');
     let c;
-    try { c = await Geo.now(); } catch { Pulse.error(); return Voice.say('I cannot find your position. Check that location is allowed.'); }
+    try { c = await Geo.now(); } catch { return this.fail('I cannot find your position. Check that location is allowed.'); }
+    const acc = c.accuracy > 25 ? ` The GPS is weak, so this may be wrong by ${sayDist(c.accuracy)}.` : '';
     try {
-      const r = await fetch(`https://nominatim.openstreetmap.org/reverse?format=jsonv2&zoom=18&lat=${c.latitude}&lon=${c.longitude}`, { headers: { 'Accept-Language': 'en' } });
-      const a = (await r.json()).address || {};
+      const j = await getJSON(`https://nominatim.openstreetmap.org/reverse?format=jsonv2&zoom=18&lat=${c.latitude}&lon=${c.longitude}`, { headers: { 'Accept-Language': 'en' } });
+      const a = j.address || {};
       const road = a.road || a.pedestrian || a.footway || a.neighbourhood;
       const area = a.suburb || a.village || a.town || a.city_district || a.city;
       if (!road && !area) throw 0;
-      Voice.say(`You are ${road ? 'on or near ' + road : 'in ' + area}${road && area ? ', ' + area : ''}.`);
+      Voice.say(`You are ${road ? 'on or near ' + road : 'in ' + area}${road && area ? ', ' + area : ''}.${acc}`);
     } catch {
-      Voice.say(`I have your position, accurate to about ${Math.round(c.accuracy)} metres, but I could not look up the street name.`);
+      Voice.say(`I have your position, to within about ${sayDist(c.accuracy)}, but I could not look up the street name.`);
     }
   },
   async savePlace(name) {
     let c;
-    try { c = await Geo.now(); } catch { Pulse.error(); return Voice.say('I cannot find your position, so I did not save it.'); }
+    try { c = await Geo.now(); } catch { return this.fail('I cannot find your position, so I did not save it.'); }
+    if (c.accuracy > 35) return this.fail('The GPS signal is too weak to save this place accurately. Try again out in the open.');
     name = title(norm(name)) || 'Place ' + (S.places.length + 1);
     S.places = S.places.filter(p => norm(p.name) !== norm(name));
     S.places.push({ name, lat: c.latitude, lon: c.longitude }); save();
@@ -482,103 +673,201 @@ const App = {
 };
 
 /* ---------- 8. Guiding ----------
-   Step 1 plays a short practice route so the screen, speech and pulses can be tried.
-   Step 2 replaces this with a real route and the phone's compass.
-   Safety rule: the app only ever gives a direction. It never says a road is safe to cross. */
+   Safety rules, in order of importance:
+   1. The app gives a direction only. It never says a road is safe to cross.
+   2. It only ever points along the mapped walking route, never straight at the destination.
+   3. If it is not sure where the person is (weak or old GPS) it says stop and gives no direction.
+   4. If it is not sure which way the person faces, it gives no left or right pulses.
+   5. If the person leaves the route it says stop, then finds a new checked route.
+   6. Routes onto piers or slipways are refused; routes near water or rail carry a warning. */
 const Guide = {
-  on: false, timer: null, dest: null,
-  practice: [
-    { turn: null, m: 14 }, { turn: 'L', m: 12 }, { turn: 'R', m: 10 }
-  ],
+  on: false, timer: null, dest: null, route: null,
   start(dest) {
-    this.on = true; this.dest = dest; this.leg = 0; this.left = this.practice[0].m; this.tick = 0;
-    show('guiding'); this.cue('F');
-    Voice.say(`Guiding to ${dest.name}. I only give direction. You decide when to cross.`).then(() => { if (this.on) Voice.say('Straight on.'); });
-    Cap.send('N,1');
-    if (navigator.wakeLock) navigator.wakeLock.request('screen').then(l => { this.lock = l; }).catch(() => { });
-    this.timer = setInterval(() => this.step(), 1000);
+    Object.assign(this, { on: true, dest, route: dest.route, idx: 0, s: 0, n: 0, off: 0, state: 'go', zone: null, lastReroute: 0, noHead: 0, back: 0 });
+    show('guiding'); Cap.send('N,1'); this.draw(null, dest.route.total);
+    Voice.say(`Guiding to ${dest.name}. I give direction only. Use your cane, and you decide when to cross.`, { now: true });
+    if (!Geo.heading()) Voice.say('Hold the phone flat with its top pointing ahead, or start walking.');
+    this.timer = setInterval(() => this.tick(), 1000);
   },
-  cue(d) {
-    this.dir = d;
-    $('#arrow').style.transform = `rotate(${{ F: 0, L: -90, R: 90, B: 180 }[d]}deg)`;
-    $('#guideText').textContent = { F: 'Straight on', L: 'Turn left', R: 'Turn right', B: 'Turn around' }[d];
-    ({ F: Pulse.straight, L: Pulse.left, R: Pulse.right, B: Pulse.around })[d]();
+  /* Nearest point on the route: which segment, how far along, how far to the side. */
+  project(p) {
+    const { pts, cum } = this.route, kx = 111320 * Math.cos(rad(p[0])), ky = 110540;
+    const scan = (a, b) => {
+      let best = { d: Infinity };
+      for (let i = Math.max(0, a); i < Math.min(pts.length - 1, b); i++) {
+        const ax = (pts[i][1] - p[1]) * kx, ay = (pts[i][0] - p[0]) * ky, bx = (pts[i + 1][1] - p[1]) * kx, by = (pts[i + 1][0] - p[0]) * ky;
+        const dx = bx - ax, dy = by - ay, L = dx * dx + dy * dy, t = L ? Math.max(0, Math.min(1, -(ax * dx + ay * dy) / L)) : 0;
+        const d = Math.hypot(ax + t * dx, ay + t * dy);
+        if (d < best.d) best = { d, i, s: cum[i] + t * Math.sqrt(L) };
+      }
+      return best;
+    };
+    let b = scan(this.idx - 3, this.idx + 40);
+    if (b.d > 40) b = scan(0, pts.length);
+    return b;
   },
-  total() { return Math.round(this.left + this.practice.slice(this.leg + 1).reduce((s, l) => s + l.m, 0)); },
-  step() {
-    if (Voice.speaking && this.tick === 0) return;       // wait for the opening line
-    this.tick++; this.left -= 1.3;
-    $('#guideDist').textContent = Math.max(0, this.total()) + ' m';
-    if (this.left <= 0) {
-      this.leg++;
-      const leg = this.practice[this.leg];
-      if (!leg) return this.arrive();
-      this.left = leg.m; this.turnAt = this.tick;
-      this.cue(leg.turn);
-      Voice.say(leg.turn === 'L' ? 'Turn left.' : 'Turn right.', { now: true });
-    } else if (this.dir !== 'F' && this.tick - this.turnAt >= 3) { this.cue('F'); }
-    else if (this.tick % 4 === 0) this.cue(this.dir);    // repeat the pulse so the direction is never lost
+  pointAt(s) {
+    const { pts, cum } = this.route;
+    if (s >= this.route.total) return pts[pts.length - 1];
+    let i = 0; while (i < cum.length - 2 && cum[i + 1] < s) i++;
+    const t = (s - cum[i]) / ((cum[i + 1] - cum[i]) || 1);
+    return [pts[i][0] + (pts[i + 1][0] - pts[i][0]) * t, pts[i][1] + (pts[i + 1][1] - pts[i][1]) * t];
   },
-  arrive() {
+  hold(state, text, speech) {              // stop giving directions until things are trustworthy again
+    if (this.state !== state) { this.state = state; Cap.stop(); Pulse.stopped(); Voice.say(speech, { now: true }); }
+    this.draw(null, null, text);
+  },
+  tick() {
+    const c = Geo.pos, r = this.route; this.n++;
+    if (!c || Date.now() - Geo.at > 15000 || c.accuracy > 35)
+      return this.hold('weak', 'GPS weak. Stop.', 'The GPS signal is weak. Stop and wait.');
+    if (this.state === 'reroute') return;
+    const here = [c.latitude, c.longitude], pr = this.project(here);
+    if (pr.d > Math.max(25, c.accuracy * 1.5)) { if (++this.off >= 6) return this.reroute(here); }
+    else this.off = 0;
+    if (this.state === 'weak') { Voice.say('The GPS is back.'); }
+    this.state = 'go'; this.idx = pr.i; this.s = pr.s;
+    const left = r.total - pr.s;
+    if (left <= 12) return this.arrive(Math.max(left, c.accuracy));
+
+    // Spoken turn instructions, from the map.
+    const m = r.mans.find(m => !m.done && m.s > pr.s - 5);
+    if (m) {
+      const to = m.s - pr.s;
+      if (to <= 10) { m.done = true; Voice.say(m.text); }
+      else if (to <= 35 && !m.pre) { m.pre = true; Voice.say(`In ${sayDist(to)}: ${m.text}`); }
+    }
+
+    // Direction pulses: compare where the person faces with the route just ahead.
+    const h = Geo.heading();
+    if (!h) {
+      if (++this.noHead === 4 || this.noHead % 30 === 0) Voice.say('I cannot tell which way you are facing. Hold the phone flat, pointing ahead, or walk on.');
+      this.zone = null;
+      return this.draw(null, left, 'Direction unknown');
+    }
+    this.noHead = 0;
+    const diff = ((bearing(here, this.pointAt(pr.s + 15)) - h.deg + 540) % 360) - 180;      // minus = left
+    const a = Math.abs(diff), side = diff < 0 ? 'L' : 'R';
+    const zone = a <= 25 ? 'F' : a <= 60 ? 'F' + side : a <= 135 ? side : 'B';
+    if (zone !== this.zone || this.n % 3 === 0) {
+      ({ F: Pulse.straight, FL: () => Cap.pulse('FL', 1, 200), FR: () => Cap.pulse('FR', 1, 200), L: Pulse.left, R: Pulse.right, B: Pulse.around })[zone]();
+    }
+    this.back = zone === 'B' ? this.back + 1 : 0;
+    if (this.back === 5) Voice.say('You are facing away from the route. Turn around.');
+    this.zone = zone;
+    this.draw(diff, left, { F: 'Straight on', FL: 'Bear left', FR: 'Bear right', L: 'Turn left', R: 'Turn right', B: 'Turn around' }[zone]);
+  },
+  draw(diff, left, text) {
+    $('#arrow').style.visibility = diff == null ? 'hidden' : 'visible';
+    if (diff != null) $('#arrow').style.transform = `rotate(${Math.round(diff)}deg)`;
+    if (text) { $('#guideText').textContent = text; if (!S.speak && text !== this.shown) setStatus(text); this.shown = text; }
+    if (left != null) $('#guideDist').textContent = Math.round(left) + ' m';
+  },
+  async reroute(here) {
+    if (Date.now() - this.lastReroute < 20000) return this.hold('off', 'Off the route. Stop.', 'You are off the route. Stop.');
+    this.lastReroute = Date.now(); this.state = 'reroute'; Cap.stop(); Pulse.stopped();
+    this.draw(null, null, 'Off the route. Stop.');
+    Voice.say('You are off the route. Stop while I find a new one.', { now: true });
+    const dest = this.dest;
+    try {
+      const route = await Maps.route(here, [dest.lat, dest.lon]), hz = await Maps.hazards(route);
+      if (!this.on || this.dest !== dest) return;
+      if (hz.refuse) { this.end(); show('home'); Pulse.stopped(); return Voice.say(`I have stopped guiding. ${hz.refuse}`, { now: true }); }
+      Object.assign(this, { route, idx: 0, s: 0, off: 0, state: 'go', zone: null });
+      Voice.say(`New route. ${sayDist(route.total)} to go.${hz.warn.length ? ' Warning: ' + hz.warn.join(', and ') + '.' : ''}`);
+    } catch {
+      if (!this.on || this.dest !== dest) return;
+      this.end(); show('home'); Pulse.stopped(); Voice.say('I could not find a new route, so I have stopped guiding.', { now: true });
+    }
+  },
+  howFar() { const left = this.route.total - this.s; return `${sayDist(left)} to go, about ${sayMins(left / this.route.total * this.route.secs)}.`; },
+  whatNext() {
+    const m = this.route.mans.find(m => !m.done && m.s > this.s);
+    return m ? `In ${sayDist(m.s - this.s)}: ${m.text}` : `No more turns. ${sayDist(this.route.total - this.s)} to go.`;
+  },
+  arrive(within) {
     const name = this.dest.name; this.end();
-    $('#arrivedText').textContent = 'You have arrived at ' + name;
+    // GPS cannot find a doorway, so the app says "close to", not "you are at".
+    const msg = `You are close to ${name}, within about ${sayDist(Math.max(10, within))}. I cannot find the entrance for you. Guiding has ended.`;
+    $('#arrivedText').textContent = 'Close to ' + name;
     show('arrived'); Pulse.arrived();
-    Voice.say(`You have arrived at ${name}.`, { now: true }).then(() => sleep(2500)).then(() => { if (screen === 'arrived') show('home'); });
+    Voice.say(msg, { now: true }).then(() => sleep(4000)).then(() => { if (screen === 'arrived') show('home'); });
   },
-  end() {
-    this.on = false; clearInterval(this.timer); Cap.send('N,0');
-    if (this.lock) { this.lock.release().catch(() => { }); this.lock = null; }
-  }
+  end() { this.on = false; clearInterval(this.timer); Cap.send('N,0'); Practice.stop(); }
 };
 
-/* ---------- 9. First run: welcome, then one permission at a time ---------- */
+/* A pretend walk, for trying the app indoors. It feeds made-up GPS positions into the real guiding code. */
+const Practice = {
+  timer: null,
+  start() {
+    const o = [53.3067, -6.2210], mLat = 1 / 110540, mLon = 1 / (111320 * Math.cos(rad(o[0])));
+    const pts = [o, [o[0] + 40 * mLat, o[1]], [o[0] + 40 * mLat, o[1] - 30 * mLon], [o[0] + 60 * mLat, o[1] - 30 * mLon]];
+    const route = Maps.build(pts, [{ i: 1, text: 'Turn left.' }, { i: 2, text: 'Turn right.' }], 70);
+    let s = 0; Geo.sim = true;
+    const put = () => {
+      let i = 0; while (i < route.cum.length - 2 && route.cum[i + 1] < s) i++;
+      const t = Math.min(1, (s - route.cum[i]) / (route.cum[i + 1] - route.cum[i]));
+      Geo.pos = { latitude: pts[i][0] + (pts[i + 1][0] - pts[i][0]) * t, longitude: pts[i][1] + (pts[i + 1][1] - pts[i][1]) * t, accuracy: 5, speed: 1.3, heading: bearing(pts[i], pts[i + 1]) };
+      Geo.at = Date.now();
+    };
+    put();
+    Guide.start({ name: 'the practice place', lat: pts[3][0], lon: pts[3][1], route });
+    this.timer = setInterval(() => { if (!Voice.speaking || s > 0) s += 1.3; put(); }, 1000);
+  },
+  stop() { if (this.timer) { clearInterval(this.timer); this.timer = null; Geo.sim = false; Geo.pos = null; Geo.at = 0; } }
+};
+
+/* ---------- 9. First run: one question, then one permission at a time ---------- */
 const Setup = {
   i: 0,
   steps: [
     {
+      title: 'Voice', button: 'Speak to me', other: 'No speech. I use VoiceOver or braille.',
+      say: 'Welcome to Vibey. Should I speak to you? Tap the middle of the screen for yes.',
+      run: async () => { S.speak = true; save(); liveMode(); return 'I will speak.'; },
+      alt: async () => { S.speak = false; save(); liveMode(); return 'Speech is off. Messages go to VoiceOver and braille.'; }
+    },
+    {
       title: 'Microphone', button: 'Allow the microphone',
-      say: 'First, the microphone, so you can talk to me. Tap the middle of the screen, then choose Allow.',
+      say: 'Microphone. Tap the middle of the screen, then choose Allow.',
       run: () => new Promise(done => {
         if (!Ears.SR) return done('Voice control does not work in this browser. You can still use the buttons.');
         const r = new Ears.SR(); r.lang = 'en-IE'; let said = false;
         const fin = t => { if (said) return; said = true; try { r.abort(); } catch { /* ignore */ } done(t); };
-        r.onstart = () => { Ears.micOK = true; setTimeout(() => fin('The microphone is on.'), 300); };
+        r.onstart = () => { Ears.micOK = true; setTimeout(() => fin('Microphone on.'), 300); };
         r.onerror = e => { if (e.error === 'not-allowed' || e.error === 'service-not-allowed') { Ears.micOK = false; fin('The microphone is blocked. You can still use the buttons.'); } };
-        r.onend = () => fin(Ears.micOK ? 'The microphone is on.' : 'The microphone did not start. You can still use the buttons.');
+        r.onend = () => fin(Ears.micOK ? 'Microphone on.' : 'The microphone did not start. You can still use the buttons.');
         try { r.start(); } catch { fin('The microphone did not start. You can still use the buttons.'); }
       })
     },
     {
       title: 'Location', button: 'Allow location',
-      say: 'Next, your location, so I can find routes. Tap the middle of the screen, then choose Allow.',
-      run: () => Geo.now().then(() => { Geo.watch(); return 'Location is on.'; }, () => 'Location is blocked. I will not be able to guide you until it is allowed.')
+      say: 'Location. Tap the middle of the screen, then choose Allow.',
+      run: () => Geo.now().then(() => 'Location on.', () => 'Location is blocked. I cannot guide you until it is allowed.')
     },
     {
       title: 'Compass', button: 'Allow the compass',
-      say: 'Last, the compass, so I know which way you are facing. Tap the middle of the screen, then choose Allow.',
+      say: 'Compass. Tap the middle of the screen, then choose Allow.',
       run: async () => {
         const D = window.DeviceOrientationEvent;
         if (!D) return 'This device has no compass.';
         if (D.requestPermission) { try { if (await D.requestPermission() !== 'granted') return 'The compass is blocked.'; } catch { return 'The compass is blocked.'; } }
-        Geo.compass(); store.set('compass', true); return 'The compass is on.';
+        Geo.compass(); store.set('compass', true); return 'Compass on.';
       }
     }
   ],
-  begin() {
-    this.i = 0; show('setup');
-    Voice.say('Welcome to Vibey. I need three permissions. I will ask for them one at a time.');
-    this.ask();
-  },
+  begin() { this.i = 0; show('setup'); this.ask(); },
   ask() {
     const s = this.steps[this.i];
-    $('#setupTitle').textContent = `Step ${this.i + 1} of 3: ${s.title}`;
-    $('#setupBtn').textContent = s.button; this.busy = false;
+    $('#setupTitle').textContent = `Step ${this.i + 1} of ${this.steps.length}: ${s.title}`;
+    $('#setupBtn').textContent = s.button; $('#setupSkip').textContent = s.other || 'Skip this step'; this.busy = false;
     Voice.say(s.say);
   },
   async press(skip) {
     if (this.busy) return; this.busy = true;
     Voice.stop();
-    const msg = skip ? 'Skipped.' : await this.steps[this.i].run();
+    const s = this.steps[this.i];
+    const msg = skip ? (s.alt ? await s.alt() : 'Skipped.') : await s.run();
     Pulse.ok(); await Voice.say(msg);
     this.i++;
     if (this.i < this.steps.length) return this.ask();
@@ -596,7 +885,7 @@ const Settings = {
     { k: 'volume', label: 'Voice loudness', text: v => `${v} of 5` }
   ],
   toggles: [
-    { k: 'speak', label: 'Spoken replies' },
+    { k: 'speak', label: 'Spoken replies (turn off for VoiceOver or braille only)' },
     { k: 'wake', label: 'Listen for Hey Vibey' },
     { k: 'capSays', label: 'Pretend cap says motor names' }
   ],
@@ -606,7 +895,7 @@ const Settings = {
       <p>${s.label}<b>${s.text(S[s.k])}</b></p>
       <button data-step="${s.k}" data-d="1" aria-label="${s.label} up">+</button></div>`).join('');
     $('#toggles').innerHTML = this.toggles.map(t =>
-      `<button class="big toggle" data-toggle="${t.k}" aria-pressed="${S[t.k]}">${t.label}: ${S[t.k] ? 'On' : 'Off'}</button>`).join('');
+      `<button class="big toggle" data-toggle="${t.k}" aria-pressed="${S[t.k]}">${t.label.split(' (')[0]}: ${S[t.k] ? 'On' : 'Off'}</button>`).join('');
     $('#placeList').innerHTML = S.places.length ? S.places.map((p, i) => `<div class="place"><span>${esc(p.name)}</span>
       <button data-go="${i}" aria-label="Go to ${esc(p.name)}">Go</button>
       <button class="alt" data-del="${i}" aria-label="Delete ${esc(p.name)}">Delete</button></div>`).join('') : '<p>No saved places yet.</p>';
@@ -616,7 +905,9 @@ const Settings = {
       'Hey Vibey: ' + (!Ears.SR || Ears.wakeBroken ? 'not available here' : S.wake ? 'on' : 'off'),
       'Speech out: ' + (window.speechSynthesis ? 'available' : 'not in this browser'),
       'GPS: ' + (c ? `${c.latitude.toFixed(5)}, ${c.longitude.toFixed(5)}, accurate to ${Math.round(c.accuracy)} m` : 'no position yet'),
-      'Compass: ' + (Geo.heading == null ? 'no reading yet' : Math.round(Geo.heading) + '°'),
+      'Map check: ' + (Settings.mapCheck || 'not run yet'),
+      'Compass: ' + (Geo.compassDeg == null ? 'no reading yet' : Math.round(Geo.compassDeg) + '°' + (Geo.compassAcc != null ? `, accurate to ${Math.round(Geo.compassAcc)}°` : '')),
+      'Facing, as used for guiding: ' + (h => h ? `${Math.round(h.deg)}° from ${h.src}` : 'not trusted right now')(Geo.heading()),
       'Bluetooth: ' + (navigator.bluetooth ? 'available' : 'not in this browser (step 3 needs the Bluefy browser on iPhone)')
     ].map(t => `<li>${esc(t)}</li>`).join('');
     $('#log').textContent = Cap.log.slice().reverse().join('\n') || 'Nothing sent yet.';
@@ -631,7 +922,7 @@ const Settings = {
     } else if (b.dataset.toggle) {
       const k = b.dataset.toggle; S[k] = !S[k]; save(); Pulse.ok();
       const t = this.toggles.find(t => t.k === k);
-      Voice.say(`${t.label}, ${S[k] ? 'on' : 'off'}.`, { now: true }); this.render(); Ears.sync();
+      liveMode(); Voice.say(`${t.label.split(' (')[0]}, ${S[k] ? 'on' : 'off'}.`, { now: true }); this.render(); Ears.sync();
       $(`[data-toggle="${k}"]`).focus();
     } else if (b.dataset.go) { App.go(S.places[+b.dataset.go].name); }
     else if (b.dataset.del) {
@@ -640,7 +931,7 @@ const Settings = {
   }
 };
 function renderPadPlaces() {
-  $('#padPlaces').innerHTML = S.places.filter(p => norm(p.name) !== 'home')
+  $('#padPlaces').innerHTML = S.places.slice(0, 6)
     .map(p => `<button class="big" data-place="${esc(p.name)}">Go to ${esc(p.name)}</button>`).join('');
 }
 
@@ -649,6 +940,7 @@ function gesture(fn) { return e => { Ears.inGesture = true; Sound.unlock(); Voic
 
 $('#startBtn').addEventListener('click', gesture(() => {
   if (store.get('compass') && !(window.DeviceOrientationEvent && DeviceOrientationEvent.requestPermission)) Geo.compass();
+  keepAwake();
   if (!S.setupDone) return Setup.begin();
   // Returning visit: reconnect by itself and go straight to Home.
   Geo.watch();
@@ -657,7 +949,7 @@ $('#startBtn').addEventListener('click', gesture(() => {
   Cap.connect(S.cap === 'none' ? 'pretend' : S.cap === 'ble' ? 'pretend' : S.cap);
   show('home'); Pulse.ok();
   Ears.mode = 'wake';
-  Voice.say(`Vibey is ready. ${Cap.kind === 'pretend' ? 'Pretend cap' : 'Cap'} connected. Hold the screen to talk${S.wake && Ears.SR ? ', or say Hey Vibey' : ''}.`);
+  Voice.say(`Vibey is ready. ${Cap.kind === 'pretend' ? 'Pretend cap' : 'Cap'} connected.`);
 }));
 
 $('#setupBtn').addEventListener('click', gesture(() => Setup.press(false)));
@@ -670,7 +962,7 @@ $('#scanBtn').addEventListener('click', gesture(() => {
 }));
 $('#pretendBtn').addEventListener('click', gesture(() => {
   Cap.connect('pretend'); show('home'); Pulse.ok(); Ears.mode = 'wake';
-  Voice.say(`Pretend cap connected. You are on the home screen. Hold the screen to talk${S.wake && Ears.SR ? ', or say Hey Vibey' : ''}.`, { now: true });
+  Voice.say(`Pretend cap connected. Hold the screen to talk${S.wake && Ears.SR ? ', or say Hey Vibey' : ''}.`, { now: true });
 }));
 
 /* Hold to talk. A quick tap (or a VoiceOver double tap) also works: tap, then speak. */
@@ -694,7 +986,32 @@ $('#pretendBtn').addEventListener('click', gesture(() => {
 $('#listenCancel').addEventListener('click', gesture(() => { App.endListening(); Voice.say('Cancelled.'); }));
 $('#yesBtn').addEventListener('click', gesture(() => App.answer(true)));
 $('#noBtn').addEventListener('click', gesture(() => App.answer(false)));
-$('#guideStop').addEventListener('click', gesture(() => App.stop()));
+/* Pocket lock: while guiding, a brush against the screen must not stop the route.
+   Stopping needs a press held for a second and a half. With speech off (VoiceOver users), a VoiceOver double tap stops. */
+{
+  const b = $('#guideStop'); let t = null, downAt = 0, hinted = 0;
+  b.addEventListener('pointerdown', gesture(() => { downAt = Date.now(); clearTimeout(t); t = setTimeout(() => { t = null; if (Guide.on) App.stop(); }, 1500); }));
+  const up = () => {
+    if (!t) return; clearTimeout(t); t = null;
+    if (Guide.on && Date.now() - hinted > 6000) { hinted = Date.now(); Voice.say('To stop, hold the screen for two seconds.'); }
+  };
+  b.addEventListener('pointerup', up); b.addEventListener('pointercancel', up); b.addEventListener('pointerleave', up);
+  b.addEventListener('click', gesture(() => { if (!S.speak && Guide.on && Date.now() - downAt > 800) App.stop(); }));
+  b.addEventListener('contextmenu', e => e.preventDefault());
+}
+$('#nextBtn').addEventListener('click', gesture(() => App.nextPlace()));
+$('#practiceBtn').addEventListener('click', gesture(() => { Voice.say('Practice walk. No GPS is used.', { now: true }); Practice.start(); }));
+$('#mapCheck').addEventListener('click', gesture(async () => {
+  // Calls each map service once and shows what came back, so we can see what works on this phone.
+  const o = [53.3067, -6.2210], res = [], t = async (n, f) => { try { res.push(n + ' ok (' + await f() + ')'); } catch (e) { res.push(n + ' FAILED: ' + (e && e.message || e)); } };
+  Settings.mapCheck = 'running…'; Settings.render();
+  await t('Search by kind', async () => (await Maps.find('supermarket', { latitude: o[0], longitude: o[1] })).map(p => p.name).slice(0, 2).join(', '));
+  await t('Search by name', async () => (await Maps.find('ucd sports centre', { latitude: o[0], longitude: o[1] })).map(p => p.name).slice(0, 2).join(', '));
+  let route;
+  await t('Route', async () => { route = await Maps.route(o, [53.3090, -6.2160]); return Math.round(route.total) + ' m, ' + route.mans.length + ' turns'; });
+  if (route) await t('Hazard check', async () => { const h = await Maps.hazards(route); if (!h.checked) throw new Error('no answer'); return h.refuse || h.warn.join('; ') || 'nothing found'; });
+  Settings.mapCheck = res.join(' | '); Settings.render(); Voice.say(res.some(r => r.includes('FAILED')) ? 'Some map checks failed.' : 'All map checks passed.');
+}));
 $('#arrivedBtn').addEventListener('click', gesture(() => show('home')));
 $('#padBtn').addEventListener('click', gesture(() => { show('pad'); Voice.say('Buttons.', { now: true }); }));
 $('#settingsBtn').addEventListener('click', gesture(() => { show('settings'); Voice.say('Settings.', { now: true }); }));
@@ -712,7 +1029,11 @@ $('#testPulses').addEventListener('click', gesture(async () => {
   for (const d of ['L', 'FL', 'F', 'FR', 'R', 'ALL']) { Voice.stop(); Cap.pulse(d, 1, 300); await sleep(1400); }
 }));
 
-document.addEventListener('visibilitychange', () => Ears.sync());
+/* Keep the screen on: a web page cannot listen or guide once the phone locks. */
+let wakeLock = null;
+function keepAwake() { if (navigator.wakeLock && !document.hidden) navigator.wakeLock.request('screen').then(l => { wakeLock = l; }).catch(() => { }); }
+document.addEventListener('visibilitychange', () => { Ears.sync(); if (S.setupDone) keepAwake(); });
+liveMode();
 if (window.speechSynthesis) speechSynthesis.getVoices();     // warm up the voice list
 renderTop();
-window.Vibey = { S, Voice, Ears, Cap, App, Guide, parse, isEcho, norm, WAKE };   // for testing in the console
+window.Vibey = { S, Voice, Ears, Cap, App, Guide, Geo, Maps, Practice, parse, isEcho, norm, WAKE };   // for testing in the console
