@@ -1,0 +1,36 @@
+name: Android app
+# Builds the Android shell (android/) and publishes the unsigned package to the "apk-build" release.
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths: ['android/**', '.github/workflows/android.yml']
+permissions:
+  contents: write
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with: { distribution: temurin, java-version: '17' }
+      - uses: gradle/actions/setup-gradle@v4
+        with: { gradle-version: '8.9' }
+      - name: Build
+        working-directory: android
+        run: |
+          set -o pipefail
+          gradle --no-daemon assembleRelease 2>&1 | tee ../build.log
+      - name: Publish
+        if: always()
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          files="build.log"
+          apk=android/app/build/outputs/apk/release/app-release-unsigned.apk
+          [ -f "$apk" ] && cp "$apk" vibey-unsigned.apk && files="$files vibey-unsigned.apk"
+          gh release delete apk-build --yes --cleanup-tag || true
+          sleep 3
+          gh release create apk-build $files --prerelease --target "$GITHUB_SHA" \
+            --title "Android build (unsigned, for signing)" \
+            --notes "Automatic build of commit $GITHUB_SHA. This file is not installable until it is signed."

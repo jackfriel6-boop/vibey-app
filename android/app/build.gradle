@@ -1,0 +1,27 @@
+// Vibey for Android: a thin shell (Trusted Web Activity) that opens the live web app in Chrome's engine.
+// All screens, voice, maps and pulses come from the web app, so interface changes need no new APK.
+plugins { id 'com.android.application' version '8.5.2' }
+
+android {
+    namespace 'io.github.jackfriel6boop.vibey'
+    compileSdk 34
+    defaultConfig {
+        applicationId 'io.github.jackfriel6boop.vibey'
+        minSdk 23
+        targetSdk 34
+        versionCode 1
+        versionName '0.1'
+    }
+    buildTypes {
+        release { minifyEnabled false }   // left unsigned here; signed afterwards with the team's key
+    }
+    compileOptions {
+        sourceCompatibility JavaVersion.VERSION_17
+        targetCompatibility JavaVersion.VERSION_17
+    }
+    lint { checkReleaseBuilds false; abortOnError false }
+}
+
+dependencies {
+    implementation 'com.google.androidbrowserhelper:androidbrowserhelper:2.5.0'
+}
