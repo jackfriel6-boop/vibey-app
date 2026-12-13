@@ -46,3 +46,20 @@ and nobody else has to type it. The address is not a secret.
 - If a new sentence cannot be fetched within 6 seconds, the app plays a tone and a saved
   "cannot reach the voice service" message. The phone voice is never used.
 - The relay only answers the Vibey app's web address.
+
+## Optional: free speech with OpenRouter
+
+With this on, a sentence that matches none of the fixed commands ("I need to
+get some milk") is sent to an AI model, which may only pick one of the app's
+existing actions or give one short answer. Routes and all safety checks stay in
+the app's fixed code.
+
+1. Make an account at openrouter.ai and create an API key (Keys > Create key).
+2. Paste the newest `relay/worker.js` into the Worker and deploy.
+3. In the Worker's Variables and Secrets add `OPENROUTER_KEY`, type Secret.
+   Optionally add `OPENROUTER_MODEL`, type Text. The default, `openrouter/free`,
+   picks a free model for each request.
+
+Free models allow 50 requests a day, or 1,000 a day once the account has ever
+bought 10 dollars of credit. The app only calls the AI when the fixed commands
+do not match, so normal use spends very few.

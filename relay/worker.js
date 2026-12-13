@@ -6,8 +6,59 @@
      VOICE_ID    (Text)    the ID of the voice you chose
      MODEL_ID    (Text, optional)  defaults to eleven_flash_v2_5
 
-   The app calls:  GET /say?t=Turn%20left.
-   Each sentence is generated once and then served from Cloudflare's cache. */
+     OPENROUTER_KEY    (Secret, optional)  an OpenRouter API key, for understanding free speech
+     OPENROUTER_MODEL  (Text, optional)    defaults to openrouter/free
+
+   The app calls:  GET /say?t=Turn%20left.     speech, generated once then cached
+                   GET /ask?t=I%20need%20milk   turns a free sentence into one app action */
+
+const ACTIONS = ['go', 'home', 'where', 'stop', 'save', 'louder', 'quieter', 'connect', 'repeat', 'howfar', 'whatnext', 'help', 'answer', 'none'];
+const KINDS = 'supermarket, shop, pharmacy, cafe, pub, restaurant, bank, atm, post office, bus stop, train station, tram stop, hospital, doctor, dentist, library, park, toilets, church, bakery, butcher, gym, hotel, taxi rank';
+const BRAIN = `You are the language part of Vibey, a navigation aid for blind and deafblind pedestrians.
+You receive ONE spoken request. Reply with ONLY a JSON object, no other text:
+{"action": "...", "place": "...", "say": "..."}
+
+Actions:
+- "go": the person wants to walk somewhere. "place" is either one of these kinds of place (${KINDS}) or the exact name or address they said. If they describe a need, pick the kind that meets it: "I need milk" is supermarket, "I need cash" is atm, "I feel sick" is pharmacy.
+- "home": take them home.
+- "where": they ask where they are.
+- "stop": stop or cancel guiding.
+- "save": save the current place. "place" is the name they gave, or "".
+- "louder", "quieter": voice volume.
+- "connect": connect the cap.
+- "repeat": say the last thing again.
+- "howfar": how far or how long is left.
+- "whatnext": what the next turn is.
+- "help": what can I say.
+- "answer": a simple question about Vibey or brief small talk. Put a reply of at most 25 words in "say".
+- "none": unclear, or something Vibey cannot do. Put a short, kind request to rephrase in "say".
+
+Rules you must never break:
+- Never say or imply that it is safe to cross a road, to walk, or to go. Vibey gives direction only.
+- Never give walking directions, distances or place names yourself. The map does that.
+- Never invent a place. If unsure, use "none".
+- "say" is plain spoken English, calm and short. No lists, no emoji.`;
+
+async function ask(text, env, cors) {
+  if (!env.OPENROUTER_KEY) return new Response('Relay has no OPENROUTER_KEY', { status: 501, headers: cors });
+  const r = await fetch('https://openrouter.ai/api/v1/chat/completions', {
+    method: 'POST',
+    headers: { 'Authorization': 'Bearer ' + env.OPENROUTER_KEY, 'Content-Type': 'application/json', 'X-Title': 'Vibey' },
+    body: JSON.stringify({
+      model: env.OPENROUTER_MODEL || 'openrouter/free', temperature: 0, max_tokens: 120,
+      messages: [{ role: 'system', content: BRAIN }, { role: 'user', content: text }]
+    })
+  });
+  if (!r.ok) return new Response('OpenRouter said: ' + (await r.text()).slice(0, 300), { status: 502, headers: cors });
+  const j = await r.json();
+  const raw = (j.choices && j.choices[0] && j.choices[0].message && j.choices[0].message.content) || '';
+  let out = { action: 'none', place: '', say: '' };
+  try {
+    const m = raw.match(/\{[\s\S]*\}/); const o = JSON.parse(m ? m[0] : raw);
+    if (ACTIONS.includes(o.action)) out = { action: o.action, place: String(o.place || '').slice(0, 80), say: String(o.say || '').slice(0, 200) };
+  } catch (e) { /* not JSON: treat as not understood */ }
+  return new Response(JSON.stringify(out), { headers: { ...cors, 'Content-Type': 'application/json', 'Cache-Control': 'no-store' } });
+}
 
 const ALLOWED = ['https://jackfriel6-boop.github.io', 'http://localhost:8765'];
 const MAX_CHARS = 300;
@@ -22,7 +73,7 @@ export default {
     };
     if (request.method === 'OPTIONS') return new Response(null, { headers: cors });
     if (url.pathname === '/') return new Response('Vibey voice relay is running.', { headers: cors });
-    if (url.pathname !== '/say' || request.method !== 'GET') return new Response('Not found', { status: 404, headers: cors });
+    if ((url.pathname !== '/say' && url.pathname !== '/ask') || request.method !== 'GET') return new Response('Not found', { status: 404, headers: cors });
 
     // Only the Vibey app may use this, so strangers cannot spend the credits from a web page.
     const from = origin || request.headers.get('Referer') || '';
@@ -30,6 +81,7 @@ export default {
 
     const text = (url.searchParams.get('t') || '').trim();
     if (!text || text.length > MAX_CHARS) return new Response('Bad text', { status: 400, headers: cors });
+    if (url.pathname === '/ask') return ask(text, env, cors);
     if (!env.ELEVEN_KEY || !env.VOICE_ID) return new Response('Relay is missing ELEVEN_KEY or VOICE_ID', { status: 500, headers: cors });
 
     const model = env.MODEL_ID || 'eleven_flash_v2_5';

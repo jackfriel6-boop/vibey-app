@@ -21,6 +21,7 @@ const S = Object.assign({
   speak: true,      // spoken replies (turn off when VoiceOver or a braille display reads the status line)
   wake: true,       // "Hey Vibey"
   capSays: true,    // pretend cap speaks motor names
+  ai: true,         // understand free speech with OpenRouter when no fixed command matches
   natural: true,    // ElevenLabs voice through the relay (falls back to the phone voice)
   relay: '',        // address of the voice relay (see docs/VOICE-RELAY.md)
   places: [],       // [{name, lat, lon}]
@@ -639,17 +640,40 @@ const App = {
       const hit = clean.find(t => WAKE.test(t));
       if (!hit) return;                                 // not for us: stay asleep, say nothing
       const cmd = clean.map(parse).find(Boolean);       // "Hey Vibey, take me home" in one breath
-      if (cmd) { Pulse.listening(); this.run(cmd); } else this.startListening(false);
+      const rest = hit.replace(WAKE, ' ').trim();
+      if (cmd) { Pulse.listening(); this.run(cmd); }
+      else if (rest.split(' ').length >= 3) { Pulse.listening(); this.askAI(rest); }   // "Hey Vibey, I need to get some milk"
+      else this.startListening(false);
     } else if (mode === 'command') {
       const cmd = clean.map(parse).find(Boolean);
       this.endListening();
       if (cmd) this.run(cmd);
-      else { Pulse.error(); Voice.say('Sorry, I did not understand.'); }
+      else this.askAI(clean[0]);
     } else if (mode === 'confirm') {
       if (clean.some(t => YES.test(t))) this.answer(true);
       else if (clean.some(t => NO.test(t))) this.answer(false);
       else if (clean.some(t => NEXT.test(t))) this.nextPlace();
     }
+  },
+  /* A sentence that matched none of the fixed commands goes to the AI (OpenRouter, through the relay).
+     The AI may only choose one of the app's existing actions or give one short answer. It cannot
+     start a conversation: after its reply the app goes back to sleep like any other instruction.
+     Routes, safety checks and every safety message stay in the fixed code above, never in the AI. */
+  async askAI(text) {
+    const sorry = () => { Pulse.error(); return Voice.say('Sorry, I did not understand.'); };
+    if (!S.ai || !relay() || text.split(' ').length < 2) return sorry();
+    setStatus('Thinking…'); Pulse.ok();
+    let o;
+    try { o = await getJSON(relay() + '/ask?t=' + encodeURIComponent(text), {}, 9000); } catch { return sorry(); }
+    const ok = ['go', 'home', 'where', 'stop', 'save', 'louder', 'quieter', 'connect', 'repeat', 'howfar', 'whatnext', 'help'];
+    if (ok.includes(o.action)) {
+      if (o.action === 'go' && !norm(o.place)) return sorry();
+      return this.run({ c: o.action, place: norm(o.place || ''), name: norm(o.place || '') });
+    }
+    const say = String(o.say || '').replace(/\s+/g, ' ').trim().slice(0, 200);
+    // Belt and braces: the AI is told never to judge safety, and anything that sounds like it is thrown away here.
+    if (!say || /\bsafe\b|\bcross (now|the)\b|\bturn (left|right)\b|\bmetres\b/i.test(say)) return sorry();
+    return Voice.say(say);
   },
   onSilence(mode) {
     if (mode === 'command') { this.endListening(); Pulse.error(); Voice.say('I did not hear anything.'); }
@@ -1022,6 +1046,7 @@ const Settings = {
   toggles: [
     { k: 'speak', label: 'Spoken replies (turn off for VoiceOver or braille only)' },
     { k: 'wake', label: 'Listen for Hey Vibey' },
+    { k: 'ai', label: 'Understand free speech with AI' },
     { k: 'capSays', label: 'Pretend cap says motor names' },
     { k: 'unchecked', label: 'Testing only: guide even if the water check fails' }
   ],
