@@ -923,7 +923,7 @@ const Guide = {
   arrive(within) {
     const name = this.dest.name; this.end();
     // GPS cannot find a doorway, so the app says "close to", not "you are at".
-    const msg = `You are close to ${name}, within about ${sayDist(Math.max(10, within))}. I cannot find the entrance for you. Guiding has ended.`;
+    const msg = `You are close to ${name}, within about ${sayDist(Math.max(10, within))}. Guiding has ended.`;
     $('#arrivedText').textContent = 'Close to ' + name;
     show('arrived'); Pulse.arrived();
     Voice.say(msg, { now: true }).then(() => sleep(4000)).then(() => { if (screen === 'arrived') show('home'); });
