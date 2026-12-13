@@ -6,7 +6,8 @@
 <meta name="theme-color" content="#000000">
 <meta name="apple-mobile-web-app-capable" content="yes">
 <title>Vibey</title>
-<link rel="stylesheet" href="style.css?v=5">
+<link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css">
+<link rel="stylesheet" href="style.css?v=6">
 </head>
 <body>
 <div id="app" data-screen="start">
@@ -51,10 +52,11 @@
     <!-- 3. Home -->
     <section data-s="home">
       <h1 class="vh" tabindex="-1">Home</h1>
-      <button id="talkBtn" class="talk" aria-label="Hold to talk. Or tap once, then speak.">Hold to talk</button>
+      <div class="talkwrap"><button id="talkBtn" class="talk" aria-label="Hold to talk. Or tap once, then speak.">Hold<br>to talk</button></div>
       <div class="row">
-        <button id="padBtn" class="big">Buttons</button>
-        <button id="settingsBtn" class="big">Settings</button>
+        <button id="padBtn" class="big alt">Buttons</button>
+        <button id="mapBtn" class="big alt">Map</button>
+        <button id="settingsBtn" class="big alt">Settings</button>
       </div>
     </section>
 
@@ -77,6 +79,7 @@
 
     <!-- 6. Guiding -->
     <section data-s="guiding">
+      <div id="mapGuide" class="map" aria-hidden="true"></div>
       <button id="guideStop" class="whole" aria-label="Guiding. Hold to stop.">
         <svg id="arrow" viewBox="0 0 100 100" aria-hidden="true"><path d="M50 6 L90 52 H64 V94 H36 V52 H10 Z"/></svg>
         <span id="guideText">Straight on</span>
@@ -89,6 +92,14 @@
     <section data-s="arrived">
       <h1 id="arrivedText" tabindex="-1">You have arrived</h1>
       <button id="arrivedBtn" class="huge">Done</button>
+    </section>
+
+    <!-- Map: where you are -->
+    <section data-s="map">
+      <h1 tabindex="-1">Where you are</h1>
+      <div id="mapBig" class="map" aria-hidden="true"></div>
+      <p id="mapText"></p>
+      <button data-back class="big alt">Back</button>
     </section>
 
     <!-- No-voice path -->
@@ -149,6 +160,7 @@
     <p id="heard" aria-hidden="true"></p>
   </footer>
 </div>
-<script src="app.js?v=5"></script>
+<script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
+<script src="app.js?v=6"></script>
 </body>
 </html>

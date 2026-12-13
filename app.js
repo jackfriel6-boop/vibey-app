@@ -35,7 +35,7 @@ const app = $('#app');
 let screen = 'start', prevScreen = 'home';
 function show(name) {
   if (name === screen) return;
-  if (!['listening', 'pad', 'settings'].includes(screen)) prevScreen = screen;
+  if (!['listening', 'pad', 'settings', 'map'].includes(screen)) prevScreen = screen;
   screen = name;
   app.dataset.screen = name;
   const h = $(`[data-s="${name}"] h1`);
@@ -593,6 +593,40 @@ const Maps = {
   }
 };
 
+/* The picture map. A visual extra for sighted helpers; everything it shows is also spoken. */
+const MapView = {
+  maps: {},
+  get(id) {
+    if (!window.L) return null;
+    if (!this.maps[id]) {
+      const m = L.map(id, { zoomControl: false, dragging: id === 'mapBig', touchZoom: id === 'mapBig', keyboard: false });
+      m.setView([53.3498, -6.2603], 15);
+      L.tileLayer('https://tile.openstreetmap.org/{z}/{x}/{y}.png', { maxZoom: 19, attribution: '© OpenStreetMap contributors' }).addTo(m);
+      this.maps[id] = {
+        m, line: null,
+        acc: L.circle([0, 0], { radius: 1, color: '#1a63d8', weight: 1, fillOpacity: 0.15 }).addTo(m),
+        me: L.circleMarker([0, 0], { radius: 10, color: '#fff', weight: 4, fillColor: '#1a63d8', fillOpacity: 1 }).addTo(m),
+        end: null
+      };
+    }
+    return this.maps[id];
+  },
+  here(id, c, zoom) {              // put the blue dot on the person
+    const v = this.get(id); if (!v || !c) return;
+    const p = [c.latitude, c.longitude];
+    v.me.setLatLng(p); v.acc.setLatLng(p).setRadius(c.accuracy || 5);
+    v.m.invalidateSize(); v.m.setView(p, zoom || v.m.getZoom() || 17, { animate: false });
+  },
+  route(id, pts) {                 // draw the route and its end point
+    const v = this.get(id); if (!v) return;
+    if (v.line) v.line.remove(); if (v.end) v.end.remove();
+    v.line = L.polyline(pts, { color: '#1a63d8', weight: 7, opacity: 0.9 }).addTo(v.m);
+    v.end = L.circleMarker(pts[pts.length - 1], { radius: 9, color: '#000', weight: 3, fillColor: '#fff', fillOpacity: 1 }).addTo(v.m);
+    v.me.bringToFront();
+  }
+};
+setInterval(() => { if (screen === 'map' && Geo.pos) MapView.here('mapBig', Geo.pos); }, 2000);
+
 /* ---------- 7b. Actions ---------- */
 const App = {
   pending: null, cands: [], ci: 0, job: 0,
@@ -726,15 +760,17 @@ const App = {
     let c;
     try { c = await Geo.now(); } catch { return this.fail('I cannot find your position. Check that location is allowed.'); }
     const acc = c.accuracy > 25 ? ` The GPS is weak, so this may be wrong by ${sayDist(c.accuracy)}.` : '';
+    if (!Guide.on) { show('map'); $('#mapText').textContent = 'Finding the street name…'; setTimeout(() => MapView.here('mapBig', c, 17), 60); }
+    const tell = t => { $('#mapText').textContent = t; return Voice.say(t); };
     try {
       const j = await getJSON(`https://nominatim.openstreetmap.org/reverse?format=jsonv2&zoom=18&lat=${c.latitude}&lon=${c.longitude}`, { headers: { 'Accept-Language': 'en' } });
       const a = j.address || {};
       const road = a.road || a.pedestrian || a.footway || a.neighbourhood;
       const area = a.suburb || a.village || a.town || a.city_district || a.city;
       if (!road && !area) throw 0;
-      Voice.say(`You are ${road ? 'on or near ' + road : 'in ' + area}${road && area ? ', ' + area : ''}.${acc}`);
+      tell(`You are ${road ? 'on or near ' + road : 'in ' + area}${road && area ? ', ' + area : ''}.${acc}`);
     } catch {
-      Voice.say(`I have your position, to within about ${sayDist(c.accuracy)}, but I could not look up the street name.`);
+      tell(`I have your position, to within about ${sayDist(c.accuracy)}, but I could not look up the street name.`);
     }
   },
   async savePlace(name) {
@@ -773,6 +809,7 @@ const Guide = {
   start(dest) {
     Object.assign(this, { on: true, dest, route: dest.route, idx: 0, s: 0, n: 0, off: 0, state: 'go', zone: null, lastReroute: 0, noHead: 0, back: 0 });
     show('guiding'); Cap.send('N,1'); this.draw(null, dest.route.total);
+    setTimeout(() => { MapView.route('mapGuide', dest.route.pts); if (Geo.pos) MapView.here('mapGuide', Geo.pos, 18); }, 60);
     Voice.say(`Guiding to ${dest.name}. I give direction only. Use your cane, and you decide when to cross.`, { now: true });
     if (!Geo.heading()) Voice.say('Hold the phone flat with its top pointing ahead, or start walking.');
     this.timer = setInterval(() => this.tick(), 1000);
@@ -811,6 +848,7 @@ const Guide = {
       return this.hold('weak', 'GPS weak. Stop.', 'The GPS signal is weak. Stop and wait.');
     if (this.state === 'reroute') return;
     const here = [c.latitude, c.longitude], pr = this.project(here);
+    MapView.here('mapGuide', c);
     if (pr.d > Math.max(25, c.accuracy * 1.5)) { if (++this.off >= 6) return this.reroute(here); }
     else this.off = 0;
     if (this.state === 'weak') { Voice.say('The GPS is back.'); }
@@ -862,6 +900,7 @@ const Guide = {
       if (!this.on || this.dest !== dest) return;
       if (hz.refuse) { this.end(); show('home'); Pulse.stopped(); return Voice.say(`I have stopped guiding. ${hz.refuse}`, { now: true }); }
       Object.assign(this, { route, idx: 0, s: 0, off: 0, state: 'go', zone: null });
+      MapView.route('mapGuide', route.pts);
       Voice.say(`New route. ${sayDist(route.total)} to go.${hz.warn.length ? ' Warning: ' + hz.warn.join(', and ') + '.' : ''}`);
     } catch {
       if (!this.on || this.dest !== dest) return;
@@ -1107,6 +1146,7 @@ $('#mapCheck').addEventListener('click', gesture(async () => {
   Settings.mapCheck = res.join(' | '); Settings.render(); Voice.say(res.some(r => r.includes('FAILED')) ? 'Some map checks failed.' : 'All map checks passed.');
 }));
 $('#arrivedBtn').addEventListener('click', gesture(() => show('home')));
+$('#mapBtn').addEventListener('click', gesture(() => App.where()));
 $('#padBtn').addEventListener('click', gesture(() => { show('pad'); Voice.say('Buttons.', { now: true }); }));
 $('#settingsBtn').addEventListener('click', gesture(() => { show('settings'); Voice.say('Settings.', { now: true }); }));
 $$('[data-back]').forEach(b => b.addEventListener('click', gesture(() => { show('home'); Voice.say('Home.', { now: true }); })));

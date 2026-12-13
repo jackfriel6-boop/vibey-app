@@ -21,7 +21,8 @@ on Cloudflare instead. Setting it up takes about ten minutes, once.
    `relay/worker.js` from this repository, and press Deploy.
 4. Go to the Worker's Settings > Variables and Secrets and add:
    - `ELEVEN_KEY`, type Secret: the ElevenLabs API key
-   - `VOICE_ID`, type Text: the voice ID
+   - `VOICE_ID`, type Text: the voice ID. Jack's chosen voice is
+     `MnXpgT0t34GbXS2z7PH2`.
    - `MODEL_ID`, type Text, optional: `eleven_flash_v2_5` is the default
 5. Copy the Worker's address. It looks like
    `https://vibey-voice.YOURNAME.workers.dev`. Opening it in a browser should
