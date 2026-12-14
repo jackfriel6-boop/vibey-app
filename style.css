@@ -178,3 +178,7 @@ footer{display:flex;align-items:center;gap:10px}
 #app[data-screen=home] #homeBtn,#app[data-screen=start] #homeBtn,#app[data-screen=setup] #homeBtn,#app[data-screen=guiding] #homeBtn{display:none}
 
 @media (prefers-reduced-motion:reduce){*{transition:none!important;animation:none!important}}
+
+/* Hold to talk: the button stays where it is and lights up while a finger is on it */
+#app.holdtalk .talk{background:radial-gradient(circle at 50% 40%,#ffffff,#cfe1ff 70%);color:#0b1220;animation:none;transform:scale(1.04);
+  box-shadow:0 0 0 14px rgba(77,144,255,.35),0 0 0 34px rgba(77,144,255,.16),0 0 90px rgba(77,144,255,.7)}

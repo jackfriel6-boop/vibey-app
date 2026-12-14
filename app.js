@@ -56,7 +56,7 @@ function setStatus(t) { $('#status').textContent = t; }
 /* With speech on, the status line is silent text, so VoiceOver does not talk over the app.
    With speech off, it becomes a live region, so VoiceOver and braille displays announce every message. */
 function liveMode() { $('#status').setAttribute('aria-live', S.speak ? 'off' : 'assertive'); }
-function showHeard(t) { $('#heard').textContent = t ? 'Heard: ' + t : ''; }
+function showHeard(t) { $('#heard').textContent = t ? 'Heard: ' + t + (App.holdNote ? ' (' + App.holdNote + ')' : '') : ''; App.holdNote = ''; }
 
 /* ---------- 3. Voice out ---------- */
 const Voice = {
@@ -397,7 +397,7 @@ const Ears = {
   langs: ['en-IE', 'en-GB', 'en-US'], li: 0,
   android: /Android/i.test(navigator.userAgent), haltedAt: 0,   // Chrome on Android: one sentence per listen, and it needs a pause between listens
   want() {
-    if (!this.SR || Voice.speaking || document.hidden) return false;
+    if (!this.SR || Voice.speaking || document.hidden || this.closing) return false;
     if (this.mode === 'command' || this.mode === 'confirm') return true;
     return this.mode === 'wake' && S.wake && !this.wakeBroken;
   },
@@ -426,6 +426,7 @@ const Ears = {
       this.latest = alts;
       clearTimeout(this.deb);
       if (this.held) { if (this.android && last.isFinal) this.acc = alts[0]; return; }   // wait for the finger to lift
+      if (this.closing) { if (last.isFinal) this.finish(); return; }                      // finger lifted: this is the last of it
       if (last.isFinal) this.process(alts);
       else this.deb = setTimeout(() => this.process(alts), 1000);   // iPhone often never marks a result final
     };
@@ -441,6 +442,7 @@ const Ears = {
     rec.onend = () => {
       if (g !== this.gen) return;
       this.running = false; this.rec = null;
+      if (this.closing) return this.finish();                 // finger lifted: the microphone stays off
       this.quickFails = Date.now() - t0 < 1000 ? this.quickFails + 1 : 0;
       if (this.quickFails > 5) { this.wakeBroken = true; App.wakeUnavailable(); }
       setTimeout(() => this.sync(), this.quickFails ? 800 : 250);
@@ -449,7 +451,7 @@ const Ears = {
     catch (e) { this.lastError = 'start failed: ' + (e && e.message || e); setTimeout(() => this.sync(), 400); }
   },
   process(alts) {
-    this.halt(); this.latest = null; this.acc = '';
+    this.closing = false; this.halt(); this.latest = null; this.acc = '';
     if (Voice.speaking) return;                                   // guard 1 again
     const clean = alts.map(norm).filter(t => t && !isEcho(t));    // guard 2
     showHeard(alts[0] + (clean.length ? '' : ' (ignored, my own voice)'));
@@ -461,62 +463,137 @@ const Ears = {
     // If the microphone is already open waiting for "Hey Vibey" and has heard nothing yet, keep that session.
     // Restarting it costs about a second on Android, and the first words of the command were being lost.
     const reuse = mode === 'command' && this.mode === 'wake' && this.running && this.rec && this.fresh;
-    this.mode = mode; clearTimeout(this.tmo); this.acc = ''; this.latest = null;
+    this.mode = mode; clearTimeout(this.tmo); this.acc = ''; this.latest = null; this.closing = false;
     if (seconds) this.tmo = setTimeout(() => App.onSilence(mode), seconds * 1000);
     if (reuse) { this.cue = false; if (mode === 'command') Sound.listenCue(); return; }
     this.cue = mode === 'command';
     this.halt(); this.sync();
   },
-  sleep() { this.mode = 'wake'; this.held = false; clearTimeout(this.tmo); this.halt(); this.sync(); },
-  release() {             // finger lifted after hold-to-talk
-    this.held = false;
-    try { this.rec && this.rec.stop(); } catch { /* ignore */ }
-    clearTimeout(this.deb); clearTimeout(this.tmo);
-    if (this.latest) { const a = this.latest; this.deb = setTimeout(() => this.process(a), this.android ? 1200 : 700); }
-    else this.tmo = setTimeout(() => App.onSilence('command'), this.android ? 4000 : 1800);   // Android sends its result late
+  sleep() { this.mode = 'wake'; this.held = false; this.closing = false; clearTimeout(this.tmo); this.halt(); this.sync(); },
+  /* Finger lifted after hold-to-talk. The microphone is told to stop and is not opened again.
+     Whatever it heard is acted on as soon as it hands over its last words, or after a short wait. */
+  release() {
+    this.held = false; this.closing = true;
+    clearTimeout(this.deb); clearTimeout(this.tmo); clearTimeout(this.wait);
+    if (this.rec && this.running) {
+      try { this.rec.stop(); } catch { /* ignore */ }
+      this.tmo = setTimeout(() => this.finish(), this.android ? 1800 : 1000);
+    } else this.finish();
+  },
+  finish() {
+    if (!this.closing) return;
+    this.closing = false; clearTimeout(this.tmo);
+    const a = this.latest || (this.acc ? [this.acc] : null);
+    if (a) this.process(a); else { this.halt(); App.onSilence('command'); }
   }
 };
 
 /* ---------- 6. The fixed commands (guard 3) ---------- */
-function parse(t) {
-  t = t.replace(WAKE, ' ').replace(/\b(please|vibey)\b/g, ' ').replace(/\s+/g, ' ').trim();
+/* Small words people add when they talk to it ("can you", "please", "for me").
+   They are taken off before the sentence is matched, so natural wording works. */
+function tidy(t) {
+  t = String(t).replace(WAKE, ' ').replace(/\b(please|vibey|thanks|thank you|cheers|um|uh|erm)\b/g, ' ').replace(/\s+/g, ' ').trim();
+  let prev;
+  do {
+    prev = t;
+    t = t.replace(/^(and|then|so|ok|okay|now|hey|hi|well|just|also) (?=\S)/, '')
+      .replace(/^(can|could|would|will) (you|we|i) (just )?/, '')
+      .replace(/^(i|we) (want|need|would like|wanna|wish) (you )?to /, '')
+      .replace(/^(id|i d|wed) like (you )?to /, '')
+      .replace(/^(lets|let us|let s) /, '')
+      .replace(/ (for me|right now|now|a bit|a little|a little bit|slightly|if you can)$/, '')
+      .trim();
+  } while (t !== prev);
+  return t;
+}
+const UP = /\b(up|increase|raise|higher|more|boost|louder|stronger|max|maximum)\b/;
+const DOWN = /\b(down|decrease|lower|reduce|less|drop|quieter|weaker|min|minimum)\b/;
+const OPEN = '(?:open|open up|show|show me|go to|go into|take me to|bring me to|bring up|see|view|switch to|go back to|back to)';
+const RX = {
+  settings: new RegExp(`^(?:${OPEN} )?(?:the |my )?settings(?: page| screen| menu)?$`),
+  buttons: new RegExp(`^(?:${OPEN} )?(?:the |my )?buttons?(?: page| screen| menu)?$`),
+  map: new RegExp(`^(?:${OPEN} )?(?:the |my )?map(?: page| screen)?$`),
+  homescreen: new RegExp(`^(?:go )?back$|^(?:${OPEN} )?(?:the )?(?:home|main|start|first|talk) (?:screen|page|menu)$|^(?:return|go back)$|^(?:return|go back) to (?:the )?(?:start|beginning)$|^(?:close|exit|leave|quit)(?: (?:the |this )?(?:settings|map|buttons|screen|page))?$`)
+};
+function cleanPlace(p) {
+  return p.replace(/^(the|a|an|my|some|any) /, '').replace(/^(nearest|closest|nearby|local) /, '')
+    .replace(/ (near me|nearby|near here|around here|close by|closest to me|from here)$/, '').trim();
+}
+function parse(raw) {
+  const t = tidy(raw);
+  if (!t) return null;
   let m;
-  // Settings and screens by voice. These come first so that "go to settings" is not taken for a place.
-  if (/^(louder|volume up|speak up|speak louder|talk louder|(make|turn) (it|that|your voice|the voice|the volume) (louder|up)|turn up( (it|the volume|your voice|the voice))?|(increase|raise) (the |your )?(volume|voice)( of (your|the) voice)?)$/.test(t)) return { c: 'louder' };
-  if (/^(quieter|quiet|volume down|softer|speak quieter|speak softer|talk quieter|(make|turn) (it|that|your voice|the voice|the volume) (quieter|down|lower|softer)|turn down( (it|the volume|your voice|the voice))?|(decrease|lower|reduce) (the |your )?(volume|voice)( of (your|the) voice)?)$/.test(t)) return { c: 'quieter' };
-  if (/^(faster|speak faster|talk faster|speed up|(increase|raise) (the |your )?(voice )?speed)$/.test(t)) return { c: 'faster' };
-  if (/^(slower|speak slower|talk slower|speak more slowly|slow down|(decrease|lower|reduce) (the |your )?(voice )?speed)$/.test(t)) return { c: 'slower' };
-  if (/^(stronger|(stronger|more|harder) (vibration|vibrations|pulses|buzzing)|vibrate (stronger|harder|more)|(increase|raise) (the )?(vibration|vibration strength|strength))$/.test(t)) return { c: 'stronger' };
-  if (/^(weaker|gentler|(weaker|less|softer|gentler) (vibration|vibrations|pulses|buzzing)|vibrate (weaker|softer|less)|(decrease|lower|reduce) (the )?(vibration|vibration strength|strength))$/.test(t)) return { c: 'weaker' };
-  if (/^(open|show|go to)( the| my)? settings$|^settings$/.test(t)) return { c: 'settings' };
-  if (/^(open|show|go to)( the| my)? buttons$|^buttons$/.test(t)) return { c: 'buttons' };
-  if (/^(open|show|go to)( the| my)? map$|^map$/.test(t)) return { c: 'where' };
-  if (/^(go )?back$|^(go to |open |show )?(the )?(home|main|start) (screen|page)$|^close( (the )?(settings|map|buttons))?$/.test(t)) return { c: 'homescreen' };
-  if (/\bvoice\b/.test(t) && /^(change|switch|use|set|try|next|another|different|other|female|male)\b/.test(t))
-    return { c: 'voice', name: t.replace(/\b(change|switch|use|set|try|to|the|your|a|an|voice|different|another|other|new|next|one)\b/g, ' ').replace(/\s+/g, ' ').trim() };
-  // ("hey vibey" itself has already been stripped from the sentence by this point)
-  if (/^(turn|switch) on( listening)?$|^(turn|switch) (listening )?on$/.test(t)) return { c: 'wakeon' };
-  if (/^(turn|switch) off( listening)?$|^(turn|switch) (listening )?off$/.test(t)) return { c: 'wakeoff' };
-  if (/^(start|keep) listening( for (hey vibey|me))?$|^(turn|switch) on (hey vibey|the wake word|voice activation)$|^(turn|switch) (hey vibey|the wake word|voice activation) on$/.test(t)) return { c: 'wakeon' };
-  if (/^stop listening( for (hey vibey|me))?$|^(turn|switch) off (hey vibey|the wake word|voice activation)$|^(turn|switch) (hey vibey|the wake word|voice activation) off$/.test(t)) return { c: 'wakeoff' };
-  if (/^(stop|cancel|halt|end)( (it|now|guiding|navigation|the route|route))?$/.test(t)) return { c: 'stop' };
-  if (/^(take|bring|guide|get|walk) me (back )?(to )?(my )?home$|^(go|navigate|walk) (back )?home$/.test(t)) return { c: 'home' };
-  if ((m = t.match(/^(?:take|bring|guide|get|walk) me to (?:the |a |an |my )?(?:nearest |closest )?(.+)$/) ||
-           t.match(/^(?:go|navigate|directions|walk) to (?:the |a |an |my )?(?:nearest |closest )?(.+)$/))) return { c: 'go', place: m[1] };
-  if (/^where am i( now)?$|^where are we$|^whats my location$/.test(t)) return { c: 'where' };
-  if ((m = t.match(/^(?:where is|wheres|where s|which way is|which way to|point (?:me )?(?:to|at)|find)(?: the| a| an| my)?(?: nearest| closest)? (.+)$/))) return { c: 'point', place: m[1] };
-  if (/^(yes )?(take|guide|bring|walk) me there$|^go there$/.test(t)) return { c: 'there' };
-  if ((m = t.match(/^save (?:this|the|my) (?:place|location|spot)(?: as (?:my )?(.+))?$/))) return { c: 'save', name: m[1] || '' };
-  if (/^(connect|reconnect)( (to )?(the |my )?(cap|vibey))?$/.test(t)) return { c: 'connect' };
-  if (/^(repeat|repeat that|say that again|again|what did you say)$/.test(t)) return { c: 'repeat' };
-  if (/^how far( is it| to go| now| left)?$|^how long( to go| left)?$/.test(t)) return { c: 'howfar' };
-  if (/^(whats|what is) next$|^next turn$/.test(t)) return { c: 'whatnext' };
-  if (/^(help|what can i say)$/.test(t)) return { c: 'help' };
+  // Screens first, so that "go to settings" is not taken for a place.
+  if (RX.settings.test(t)) return { c: 'settings' };
+  if (RX.buttons.test(t)) return { c: 'buttons' };
+  if (RX.map.test(t)) return { c: 'where' };
+  if (RX.homescreen.test(t)) return { c: 'homescreen' };
+  // Listening for "Hey Vibey" on or off. ("hey vibey" itself has already been taken out of the sentence.)
+  const WK = '(?: (?:the |my )?(?:wake word|voice activation|voice control|listening|microphone|mic))?';
+  if (new RegExp(`^(?:turn|switch) on${WK}$|^(?:turn|switch)${WK} on$|^(?:enable|activate)${WK}$|^(?:start|keep|resume) listening(?: for me| to me| for)?$|^listen for$|^listen (?:to|for) me$`).test(t)) return { c: 'wakeon' };
+  if (new RegExp(`^(?:turn|switch) off${WK}$|^(?:turn|switch)${WK} off$|^(?:disable|deactivate)${WK}$|^(?:stop|dont|do not|quit) listen(?:ing)?(?: for me| to me| for)?$|^go to sleep$`).test(t)) return { c: 'wakeoff' };
+  if (/^(stop|cancel|halt|end|abort|finish)\b/.test(t)) return { c: 'stop' };
+  if (/^(take|bring|guide|get|walk|lead|direct|navigate) me (back )?(to )?(my )?(home|house)$|^(go|navigate|walk|head|get|directions|route) (back )?(to )?(my )?(home|house)$/.test(t)) return { c: 'home' };
+  if (/^(yes |yeah |ok |okay )?(take|guide|bring|walk|lead|navigate) me (there|to it)$|^(go|walk|head|navigate) there$|^(start|begin) (the |a )?(route|navigation|walking|guiding)( there)?$/.test(t)) return { c: 'there' };
+  if ((m = t.match(/^(?:take|bring|guide|get|walk|lead|direct|navigate|show) me (?:to|towards|the way to) (.+)$/) ||
+           t.match(/^(?:go|navigate|directions|walk|head|get|route|travel|start navigation|start a route|start route|start navigating) (?:to|towards) (.+)$/) ||
+           t.match(/^how (?:do|can|would) (?:i|we) (?:get|go|walk) to (.+)$/) ||
+           t.match(/^(?:whats|what is) the (?:way|route) to (.+)$/))) {
+    const place = cleanPlace(m[1]);
+    if (place === 'home' || place === 'house') return { c: 'home' };
+    if (place) return { c: 'go', place };
+  }
+  if (/^where am i$|^where are we$|^(tell me )?where i am$|^(whats|what is|tell me|say) (my|our|the) (location|position|address)$|^what (street|road) (am i|are we) on$|^(my )?location$/.test(t)) return { c: 'where' };
+  if (/^(whats|what is) (the )?next( turn| step| direction)?$|^what next$|^next (turn|step|direction)$|^which way( (do|should) i go)?$|^where (do|should) i go( next)?$|^what (do|should) i do( next)?$/.test(t)) return { c: 'whatnext' };
+  if (/^how (far|long|much further|much longer|many metres)\b|^distance$|^are we (nearly|almost) there$|^(whats|what is) the distance\b/.test(t)) return { c: 'howfar' };
+  if ((m = t.match(/^(?:where is|wheres|where s|where are|which way is|which way to|which direction is|what direction is|point (?:me )?(?:to|at|towards)|find(?: me)?|look for|search for|locate|is there|are there) (.+)$/))) {
+    const place = cleanPlace(m[1]);
+    if (place) return { c: 'point', place };
+  }
+  if ((m = t.match(/^(?:save|remember|store|keep) (?:this|the|my|here)(?: (?:place|location|spot|position))?(?: as (?:my )?(.+))?$/))) return { c: 'save', name: m[1] || '' };
+  if (/^(connect|reconnect|pair)( (to|with))?( (the|my))?( (cap|hat|bluetooth))?$/.test(t)) return { c: 'connect' };
+  if (/^(repeat|repeat that|repeat it|say that again|say it again|say again|again|what did you say|what was that|pardon|come again|one more time)$/.test(t)) return { c: 'repeat' };
+  if (/^(help|help me|what can i say|what do i say|what can you do|commands|list commands|what are the commands|instructions)$/.test(t)) return { c: 'help' };
+  // Settings by voice. These match on key words, so "increase the volume of your voice" and "turn it up" both work.
+  const loud = /\b(volume|loud|louder|quiet|quieter|speed|fast|faster|slow|slower|up|down)\b/.test(t);
+  if (/\bvoice\b/.test(t) && !loud && /\b(change|switch|swap|use|set|try|pick|choose|want|give|next|another|different|other|new|female|male|woman|womans|man|mans|lady|girl|guy)\b/.test(t)) {
+    const name = t.replace(/\b(change|switch|swap|use|set|try|pick|choose|want|give|me|i|to|the|your|a|an|voice|different|another|other|new|next|one|s)\b/g, ' ').replace(/\s+/g, ' ').trim();
+    return { c: 'voice', name: name.replace(/^(woman|womans|lady|girl)$/, 'female').replace(/^(man|mans|guy)$/, 'male') };
+  }
+  if (/\btoo (slow|slowly)\b/.test(t)) return { c: 'faster' };
+  if (/\btoo (fast|quick|quickly)\b/.test(t)) return { c: 'slower' };
+  if (/\b(faster|quicker|quickly|speed up|speed it up)\b/.test(t)) return { c: 'faster' };
+  if (/\b(slower|slowly|slow down|slow it down)\b/.test(t)) return { c: 'slower' };
+  if (/\bspeed\b/.test(t)) { if (UP.test(t)) return { c: 'faster' }; if (DOWN.test(t)) return { c: 'slower' }; }
+  const vib = /\b(vibration|vibrations|vibrate|vibrating|buzz|buzzing|buzzes|pulse|pulses|motor|motors|strength|intensity|cap|hat)\b/.test(t);
+  if (/\b(cant|cannot|can not|can t) feel\b/.test(t)) return { c: 'stronger' };
+  if (/^(stronger|harder)$/.test(t)) return { c: 'stronger' };
+  if (/^(weaker|gentler|lighter)$/.test(t)) return { c: 'weaker' };
+  if (vib) {
+    if (/\btoo (strong|much|hard|rough)\b/.test(t)) return { c: 'weaker' };
+    if (/\btoo (weak|soft|gentle|light|little)\b/.test(t)) return { c: 'stronger' };
+    if (/\b(stronger|harder)\b/.test(t) || UP.test(t)) return { c: 'stronger' };
+    if (/\b(weaker|gentler|softer|lighter)\b/.test(t) || DOWN.test(t)) return { c: 'weaker' };
+  }
+  if (/\btoo (quiet|low|soft)\b|\b(cant|cannot|can not|can t) hear\b/.test(t)) return { c: 'louder' };
+  if (/\btoo loud\b/.test(t)) return { c: 'quieter' };
+  if (/\b(louder|speak up)\b/.test(t)) return { c: 'louder' };
+  if (/\b(quieter|quiet|softer|quietly)\b/.test(t)) return { c: 'quieter' };
+  if (/\b(turn|volume|voice|sound|audio)\b/.test(t)) { if (UP.test(t)) return { c: 'louder' }; if (DOWN.test(t)) return { c: 'quieter' }; }
   return null;
 }
-const YES = /^(yes|yeah|yep|yup|yes please|correct|go|start|ok|okay|sure)$/;
-const NO = /^(no|nope|no thanks|cancel|stop|wrong)$/;
-const NEXT = /^(next|next one|next place|another|another one|other|the other one)$/;
+/* Answers to "Shall I start?". Loose on purpose: "yes start route" and "ok go ahead" both mean yes.
+   Anything with a no-word in it cancels, so a muddled answer never starts a walk. */
+const NEXT = /\b(next|another|other|different|else)\b/;
+const NO = /\b(no|nope|nah|not|dont|do not|cancel|stop|wrong|never mind|nevermind|forget it|wait|back)\b/;
+const YES = /\b(yes|yeah|yep|yup|yea|aye|ok|okay|sure|correct|right|go|start|begin|do it|go ahead|thats it|thats the one|that one|take me|guide me|navigate|proceed|continue|sounds good|perfect|grand)\b/;
+function confirmAnswer(clean) {
+  const ts = clean.map(tidy).map(t => t.replace(/\b(bus|tram|luas|coach|taxi) stops?\b/g, 'place')).filter(t => t && t.split(' ').length <= 8);   // "bus stop" is not "stop"
+  if (ts.some(t => NEXT.test(t))) return 'next';
+  if (ts.some(t => NO.test(t))) return 'no';
+  if (ts.some(t => YES.test(t))) return 'yes';
+  return '';
+}
 const title = s => s.replace(/\b[a-z]/g, c => c.toUpperCase());
 
 /* ---------- 7. Position, compass and maps ---------- */
@@ -787,9 +864,14 @@ const App = {
       if (cmd) this.run(cmd);
       else this.askAI(clean[0]);
     } else if (mode === 'confirm') {
-      if (clean.some(t => YES.test(t))) this.answer(true);
-      else if (clean.some(t => NO.test(t))) this.answer(false);
-      else if (clean.some(t => NEXT.test(t))) this.nextPlace();
+      const a = confirmAnswer(clean);
+      if (a === 'yes') this.answer(true);
+      else if (a === 'no') this.answer(false);
+      else if (a === 'next') this.nextPlace();
+      else if (this.confirmAsks++ < 2) {                // heard something else: say what to say, then listen again
+        const job = this.job; clearTimeout(Ears.tmo);
+        Voice.say('Say yes to start, or no to cancel.').then(() => { if (screen === 'confirm' && job === this.job) Ears.listen('confirm', 15); });
+      }
     }
   },
   /* A sentence that matched none of the fixed commands goes to the AI (OpenRouter, through the relay).
@@ -821,15 +903,30 @@ const App = {
   },
   startListening(held) {
     Voice.stop(); Voice.speaking = false;
-    if (screen !== 'listening') this.back = screen === 'confirm' ? 'home' : screen;
-    show('listening'); setStatus('Listening.');
+    this.cued = false;
+    if (held && screen === 'home') {
+      // Holding: the button stays under the finger and only changes colour. Nothing moves, so the lift is always seen.
+      this.back = 'home'; this.holdLook(true); setStatus('Listening. Lift your finger when you have finished.');
+    } else {
+      if (screen !== 'listening') this.back = screen === 'confirm' ? 'home' : screen;
+      this.holdLook(false); show('listening'); setStatus('Listening.');
+    }
     Pulse.listening();
     Ears.held = held;
     Ears.listen('command', held ? 0 : 7);
     if (!Ears.SR) { this.endListening(); Voice.say('Voice control does not work in this browser. Use the Buttons screen.'); }
   },
+  holdLook(on) {
+    app.classList.toggle('holdtalk', on);
+    $('#talkBtn').innerHTML = on ? 'Listening' : 'Hold<br>to talk';
+  },
+  lifted() {               // the finger has left the button: show and sound that listening is over, at once
+    this.holdLook(false); setStatus('Working on it.');
+    Sound.doneCue(); this.cued = true;
+  },
   endListening() {
-    Sound.doneCue();
+    if (!this.cued) Sound.doneCue();
+    this.cued = false; this.holdLook(false);
     if (screen === 'listening') show(this.back && this.back !== 'listening' ? this.back : 'home');
     Ears.sleep();                                        // guard 4: back to sleep
   },
@@ -950,7 +1047,7 @@ const App = {
     $('#confirmTime').textContent = `${sayDist(route.total)}, about ${sayMins(route.secs)} on foot`;
     $('#confirmWarn').textContent = warn.trim();
     $('#nextBtn').hidden = !more;
-    show('confirm'); Pulse.ok(); Ears.mode = 'confirm';
+    show('confirm'); Pulse.ok(); Ears.mode = 'confirm'; this.confirmAsks = 0;
     setTimeout(() => { MapView.route('mapConfirm', route.pts); const v = MapView.get('mapConfirm'); if (v) { v.me.setLatLng([c.latitude, c.longitude]); v.acc.setLatLng([c.latitude, c.longitude]).setRadius(c.accuracy || 5); } MapView.fit('mapConfirm'); }, 60);
     Voice.say(`${d.name}${d.street ? ', on ' + d.street : ''}. ${sayDist(route.total)}, about ${sayMins(route.secs)} on foot.${warn} Shall I start?${tail}`, { now: true })
       .then(() => { if (screen === 'confirm' && job === this.job) Ears.listen('confirm', 15); });
@@ -1417,26 +1514,53 @@ $('#pretendBtn').addEventListener('click', gesture(() => {
   Voice.say(`Pretend cap connected. Hold the screen to talk${S.wake && Ears.SR ? ', or say Hey Vibey' : ''}.`, { now: true });
 }));
 
-/* Hold to talk. A quick tap (or a VoiceOver double tap) also works: tap, then speak. */
+/* Hold to talk: listens while a finger is on the button and stops when it lifts.
+   A quick tap (or a VoiceOver / TalkBack double tap) also works: tap, then speak.
+   On a touch screen the hold is followed with touch events only. They stay tied to the finger that started
+   them, whatever the browser does in between (long-press menus used to end the hold early on Android). */
 {
-  const b = $('#talkBtn'); let downAt = 0, down = false;
-  b.addEventListener('pointerdown', gesture(e => {
-    e.preventDefault(); down = true; downAt = Date.now();
-    try { b.setPointerCapture(e.pointerId); } catch { /* ignore */ }
+  const b = $('#talkBtn'); let downAt = 0, endAt = 0, down = false, finger = null, limit = null;
+  const begin = () => {
+    if (down) return;
+    down = true; downAt = Date.now();
+    clearTimeout(limit); limit = setTimeout(() => end('30 second limit'), 30000);
     App.startListening(true);
-  }));
-  const up = () => {
-    if (!down) return; down = false;
-    if (App.retryOnRelease) { App.retryOnRelease = false; Ears.inGesture = true; App.startListening(false); setTimeout(() => { Ears.inGesture = false; }, 0); return; }
-    if (Ears.mode !== 'command') return;
-    if (Date.now() - downAt < 400) { Ears.held = false; clearTimeout(Ears.tmo); Ears.tmo = setTimeout(() => App.onSilence('command'), 7000); }
-    else Ears.release();
   };
-  // The button disappears under the finger when the Listening screen opens, so the lift is watched on the whole window.
-  window.addEventListener('pointerup', up, true); window.addEventListener('pointercancel', up, true);
-  window.addEventListener('touchend', e => { if (!e.touches.length) up(); }, true); window.addEventListener('touchcancel', up, true);
-  b.addEventListener('click', gesture(() => { if (Date.now() - downAt > 1500 && screen === 'home') App.startListening(false); }));
+  const end = why => {
+    if (!down) return;
+    down = false; finger = null; clearTimeout(limit); endAt = Date.now();
+    const held = endAt - downAt;
+    App.holdNote = `hold ${(held / 1000).toFixed(1)} s, ${why}`;
+    if (App.retryOnRelease) { App.retryOnRelease = false; App.holdLook(false); Ears.inGesture = true; App.startListening(false); setTimeout(() => { Ears.inGesture = false; }, 0); return; }
+    if (Ears.mode !== 'command') { App.holdLook(false); return; }
+    if (held < 400) {       // a tap: open the Listening screen and give seven seconds to speak
+      Ears.held = false; App.holdLook(false); show('listening'); setStatus('Listening.');
+      clearTimeout(Ears.tmo); Ears.tmo = setTimeout(() => App.onSilence('command'), 7000);
+    } else { App.lifted(); Ears.release(); }
+  };
+  b.addEventListener('touchstart', gesture(e => {
+    if (e.cancelable) e.preventDefault();                 // no long-press menu, no text selection, no pretend mouse click
+    if (finger !== null || down) return;
+    finger = e.changedTouches[0].identifier; begin();
+  }), { passive: false });
+  const touchOver = e => { if (finger === null) return; for (const t of e.changedTouches) if (t.identifier === finger) return end(e.type === 'touchend' ? 'finger lifted' : 'touch cancelled'); };
+  b.addEventListener('touchend', touchOver); b.addEventListener('touchcancel', touchOver);
+  window.addEventListener('touchend', e => { if (finger !== null && !e.touches.length) end('finger lifted'); }, true);
+  window.addEventListener('touchcancel', e => { if (finger !== null && !e.touches.length) end('touch cancelled'); }, true);
+  // Mouse and pen (a laptop). Touch is handled above, so touch pointers are left alone here.
+  b.addEventListener('pointerdown', gesture(e => {
+    if (e.pointerType === 'touch') return;
+    e.preventDefault(); try { b.setPointerCapture(e.pointerId); } catch { /* ignore */ }
+    begin();
+  }));
+  const pointerOver = e => { if (e.pointerType !== 'touch' && finger === null) end('button released'); };
+  window.addEventListener('pointerup', pointerOver, true); window.addEventListener('pointercancel', pointerOver, true);
+  document.addEventListener('visibilitychange', () => { if (document.hidden) end('app left the screen'); });
+  // A click with no press before it comes from a screen reader's double tap. The click that follows a real press is ignored.
+  b.addEventListener('click', gesture(() => { if (!down && Date.now() - endAt > 1000 && screen === 'home') App.startListening(false); }));
   b.addEventListener('contextmenu', e => e.preventDefault());
+  document.addEventListener('contextmenu', e => { if (down) e.preventDefault(); }, true);
+  document.addEventListener('selectstart', e => { if (down) e.preventDefault(); }, true);
 }
 $('#homeBtn').addEventListener('click', gesture(() => {
   if (screen === 'confirm') return App.answer(false);
@@ -1519,4 +1643,4 @@ function keepAwake() { if (navigator.wakeLock && !document.hidden) navigator.wak
 document.addEventListener('visibilitychange', () => { Ears.sync(); if (S.setupDone) keepAwake(); });
 liveMode();
 renderTop();
-window.Vibey = { Ble, Pretend, Point, Natural, S, Voice, Ears, Cap, App, Guide, Geo, Maps, Practice, parse, isEcho, norm, WAKE };   // for testing in the console
+window.Vibey = { Ble, Pretend, Point, Natural, S, Voice, Ears, Cap, App, Guide, Geo, Maps, Practice, parse, tidy, confirmAnswer, isEcho, norm, WAKE };   // for testing in the console

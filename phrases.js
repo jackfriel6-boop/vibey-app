@@ -73,6 +73,7 @@ window.VIBEY_PHRASES = [
   "Sorry, I did not understand.",
   "Speech is off. Messages go to VoiceOver and braille.",
   "That was the last one. Shall I start?",
+  "Say yes to start, or no to cancel.",
   "The compass is blocked.",
   "The microphone did not start. You can still use the buttons.",
   "The microphone is blocked. Allow it in Safari settings, or use the Buttons screen.",
