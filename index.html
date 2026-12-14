@@ -11,7 +11,7 @@
 <link rel="apple-touch-icon" href="icons/icon-180.png">
 <title>Vibey</title>
 <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css">
-<link rel="stylesheet" href="style.css?v=19">
+<link rel="stylesheet" href="style.css?v=20">
 </head>
 <body>
 <div id="app" data-screen="start">
@@ -147,7 +147,9 @@
       <h1 tabindex="-1">Settings</h1>
       <div id="steppers"></div>
       <div id="toggles"></div>
-      <form id="relayForm">
+      <h2>Voice</h2>
+      <div id="voiceList"></div>
+      <form id="relayForm" hidden>
         <label for="relayText">Voice relay address</label>
         <input id="relayText" type="text" inputmode="url" autocapitalize="off" autocomplete="off" placeholder="https://vibey-voice.example.workers.dev">
         <button class="big">Save</button>
@@ -166,20 +168,21 @@
       <button id="practiceBtn" class="big">Practice walk (no GPS)</button>
       <button id="testPulses" class="big">Test every motor</button>
       <button id="rerun" class="big">Run the welcome again</button>
-      <h2>Cap messages</h2>
-      <pre id="log" aria-label="Last messages sent to the cap"></pre>
       <p class="credit">Map data © OpenStreetMap contributors. Search by Overpass and Photon, routes by Valhalla and OSRM (FOSSGIS).</p>
       <button data-back class="big alt">Back</button>
     </section>
   </main>
 
   <footer>
-    <p id="status" role="status" aria-live="off"></p>
-    <p id="heard" aria-hidden="true"></p>
+    <div class="foottext">
+      <p id="status" role="status" aria-live="off"></p>
+      <p id="heard" aria-hidden="true"></p>
+    </div>
+    <button id="homeBtn" class="alt" aria-label="Home">Home</button>
   </footer>
 </div>
 <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
-<script src="phrases.js?v=19"></script>
-<script src="app.js?v=19"></script>
+<script src="phrases.js?v=20"></script>
+<script src="app.js?v=20"></script>
 </body>
 </html>

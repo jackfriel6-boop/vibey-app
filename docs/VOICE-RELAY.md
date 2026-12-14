@@ -63,3 +63,15 @@ the app's fixed code.
 Free models allow 50 requests a day, or 1,000 a day once the account has ever
 bought 10 dollars of credit. The app only calls the AI when the fixed commands
 do not match, so normal use spends very few.
+
+## More than one voice
+
+The app can offer a choice of voices (Settings > Voice, or say "change voice" or "use the female voice").
+
+1. In ElevenLabs, open Voices, pick a voice, and copy its Voice ID. On the free plan only ElevenLabs' own default voices work through the relay.
+2. In Cloudflare, open the Worker, then Settings > Variables and Secrets, and add a **Text** variable named `VOICES`.
+   Its value is a list of `Name=VoiceID` pairs separated by commas, for example `Female=xxxxxxxxxxxxxxxxxxxx, Deep=yyyyyyyyyyyyyyyyyyyy`.
+   The names are what people see and say. `VOICE_ID` stays as the first voice.
+3. Deploy. The app reads the list the next time it opens.
+
+Each voice has to generate the app's fixed sentences once, about 5,000 characters. The free ElevenLabs plan has 10,000 characters a month, so one extra voice can use about half of it.

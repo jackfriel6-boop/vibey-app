@@ -6,13 +6,16 @@
      VOICE_ID    (Text)    the ID of the voice you chose
      MODEL_ID    (Text, optional)  defaults to eleven_flash_v2_5
 
+     VOICES      (Text, optional)  extra voices people can choose in the app, as Name=VoiceID pairs
+                                   separated by commas, for example:  Female=abc123..., Deep=def456...
+
      OPENROUTER_KEY    (Secret, optional)  an OpenRouter API key, for understanding free speech
      OPENROUTER_MODEL  (Text, optional)    defaults to openrouter/free
 
    The app calls:  GET /say?t=Turn%20left.     speech, generated once then cached
                    GET /ask?t=I%20need%20milk   turns a free sentence into one app action */
 
-const ACTIONS = ['go', 'point', 'home', 'where', 'stop', 'save', 'louder', 'quieter', 'connect', 'repeat', 'howfar', 'whatnext', 'help', 'answer', 'none'];
+const ACTIONS = ['go', 'point', 'home', 'where', 'stop', 'save', 'louder', 'quieter', 'faster', 'slower', 'stronger', 'weaker', 'settings', 'buttons', 'homescreen', 'voice', 'wakeon', 'wakeoff', 'connect', 'repeat', 'howfar', 'whatnext', 'help', 'answer', 'none'];
 const KINDS = 'supermarket, shop, pharmacy, cafe, pub, restaurant, bank, atm, post office, bus stop, train station, tram stop, hospital, doctor, dentist, library, park, toilets, church, bakery, butcher, gym, hotel, taxi rank';
 const BRAIN = `You are the language part of Vibey, a navigation aid for blind and deafblind pedestrians.
 You receive ONE spoken request. Reply with ONLY a JSON object, no other text:
@@ -25,7 +28,10 @@ Actions:
 - "where": they ask where they are.
 - "stop": stop or cancel guiding.
 - "save": save the current place. "place" is the name they gave, or "".
-- "louder", "quieter": voice volume.
+- "louder", "quieter": voice volume. "faster", "slower": how fast the voice speaks. "stronger", "weaker": how hard the cap vibrates.
+- "settings", "buttons": open that screen. "homescreen": go back to the main screen (not the same as "home", which means walking home).
+- "voice": change the speaking voice. "place" is the voice they named, or "" for the next one.
+- "wakeon", "wakeoff": start or stop listening for the wake phrase "Hey Vibey".
 - "connect": connect the cap.
 - "repeat": say the last thing again.
 - "howfar": how far or how long is left.
@@ -63,6 +69,16 @@ async function ask(text, env, cors) {
   return new Response(JSON.stringify(out), { headers: { ...cors, 'Content-Type': 'application/json', 'Cache-Control': 'no-store' } });
 }
 
+// The extra voices from the VOICES setting: { Name: voiceId }
+function voices(env) {
+  const out = {};
+  String(env.VOICES || '').split(',').forEach(pair => {
+    const [name, id] = pair.split('=').map(x => (x || '').trim());
+    if (name && /^[A-Za-z0-9 ]{1,20}$/.test(name) && /^[A-Za-z0-9]{10,40}$/.test(id || '')) out[name] = id;
+  });
+  return out;
+}
+
 const ALLOWED = ['https://jackfriel6-boop.github.io', 'http://localhost:8765'];
 const MAX_CHARS = 300;
 
@@ -76,6 +92,7 @@ export default {
     };
     if (request.method === 'OPTIONS') return new Response(null, { headers: cors });
     if (url.pathname === '/') return new Response('Vibey voice relay is running.', { headers: cors });
+    if (url.pathname === '/voices') return new Response(JSON.stringify({ names: Object.keys(voices(env)) }), { headers: { ...cors, 'Content-Type': 'application/json', 'Cache-Control': 'no-store' } });
     if ((url.pathname !== '/say' && url.pathname !== '/ask') || request.method !== 'GET') return new Response('Not found', { status: 404, headers: cors });
 
     // Only the Vibey app may use this, so strangers cannot spend the credits from a web page.
@@ -87,12 +104,13 @@ export default {
     if (url.pathname === '/ask') return ask(text, env, cors);
     if (!env.ELEVEN_KEY || !env.VOICE_ID) return new Response('Relay is missing ELEVEN_KEY or VOICE_ID', { status: 500, headers: cors });
 
+    const voiceId = voices(env)[url.searchParams.get('v') || ''] || env.VOICE_ID;   // an unknown name falls back to the default voice
     const model = env.MODEL_ID || 'eleven_flash_v2_5';
-    const cacheKey = new Request(`https://vibey-voice.cache/${env.VOICE_ID}/${model}/${encodeURIComponent(text)}`);
+    const cacheKey = new Request(`https://vibey-voice.cache/${voiceId}/${model}/${encodeURIComponent(text)}`);
     const cache = caches.default;
     let audio = await cache.match(cacheKey);
     if (!audio) {
-      const r = await fetch(`https://api.elevenlabs.io/v1/text-to-speech/${env.VOICE_ID}?output_format=mp3_44100_64`, {
+      const r = await fetch(`https://api.elevenlabs.io/v1/text-to-speech/${voiceId}?output_format=mp3_44100_64`, {
         method: 'POST',
         headers: { 'xi-api-key': env.ELEVEN_KEY, 'Content-Type': 'application/json', 'Accept': 'audio/mpeg' },
         body: JSON.stringify({ text, model_id: model })

@@ -23,6 +23,7 @@ const S = Object.assign({
   capSays: false,   // pretend cap speaks motor names (off by default: it made the app too chatty)
   ai: true,         // understand free speech with OpenRouter when no fixed command matches
   natural: true,    // ElevenLabs voice through the relay (falls back to the phone voice)
+  voice: '',        // which of the relay's voices to use ('' = its default)
   relay: '',        // address of the voice relay (see docs/VOICE-RELAY.md)
   places: [],       // [{name, lat, lon}]
   unchecked: false, // testing only: allow routes the hazard check could not verify
@@ -36,6 +37,7 @@ if (!S.calm) {            // one-off: calmer defaults for people who installed a
   if (ANDROID) S.wake = false;   // Chrome on Android beeps every time the microphone restarts, so always-listening is opt-in there
   save();
 }
+if (S.calm < 2) { S.calm = 2; S.wake = true; save(); }   // 14 Dec: Jack wants Hey Vibey to start a command on Android too
 
 /* ---------- 2. Screens ---------- */
 const app = $('#app');
@@ -47,9 +49,6 @@ function show(name) {
   app.dataset.screen = name;
   const h = $(`[data-s="${name}"] h1`);
   if (h) h.focus({ preventScroll: true });
-  // One warm two-note chime per stage, so the journey can be followed without looking.
-  const chime = { confirm: [440, 587], guiding: [523, 784], arrived: [784, 1047], map: [392, 523], pad: [392, 494], settings: [392, 466] }[name];
-  if (chime) { Sound.tone(chime[0], 180, { type: 'triangle', gain: 0.22 }); Sound.tone(chime[1], 320, { type: 'triangle', gain: 0.22, at: 0.13 }); }
   if (name === 'settings') Settings.render();
   if (name === 'pad') renderPadPlaces();
 }
@@ -134,7 +133,7 @@ const Natural = {
   },
   async get(text, waitMs) {  // a playable address for this sentence, or null if not ready in time
     if (this.mem.has(text)) return this.mem.get(text);
-    const u = relay() + '/say?t=' + encodeURIComponent(text);
+    const u = relay() + '/say?t=' + encodeURIComponent(text) + (S.voice ? '&v=' + encodeURIComponent(S.voice) : '');
     const load = (async () => {
       let store = null, r = null;
       try { store = await caches.open('vibey-voice-1'); r = await store.match(u); } catch { /* no storage */ }
@@ -160,11 +159,18 @@ const Natural = {
       this.finish = () => end(true);
       a.onended = () => end(true); a.onerror = () => end(false);
       a.src = src; a.playbackRate = [0.8, 0.9, 1, 1.15, 1.3][S.speed - 1];
-      try { a.volume = S.volume / 5; } catch { /* iPhone ignores this: use the side buttons there */ }
+      try { a.volume = [0.12, 0.28, 0.5, 0.75, 1][S.volume - 1]; } catch { /* iPhone ignores this: use the side buttons there */ }
       a.play().catch(() => end(false));
     });
   },
   stop() { if (this.el) { try { this.el.pause(); } catch { /* ignore */ } } if (this.finish) this.finish(); },
+  names: [],                 // extra voices the relay offers (set up in Cloudflare as VOICES)
+  async voices() {
+    try { const j = await getJSON(relay() + '/voices', {}, 6000); this.names = Array.isArray(j.names) ? j.names.map(String).slice(0, 8) : []; }
+    catch { this.names = []; }
+    if (S.voice && !this.names.includes(S.voice)) { S.voice = ''; save(); }
+    return this.names;
+  },
   async warm() {             // fetch the fixed phrases once, quietly, so they work with no signal
     for (const t of [this.offline, ...this.fixed]) await this.get(t, 8000);
   }
@@ -386,7 +392,7 @@ const Ears = {
   SR: window.SpeechRecognition || window.webkitSpeechRecognition || null,
   mode: 'off',            // off | wake (asleep, waiting for Hey Vibey) | command | confirm
   rec: null, running: false, gen: 0, deb: null, tmo: null,
-  micOK: null, wakeBroken: false, toldBroken: false, held: false, latest: null, inGesture: false, quickFails: 0,
+  acc: '', micOK: null, wakeBroken: false, toldBroken: false, held: false, latest: null, inGesture: false, quickFails: 0,
   lastError: '', starts: 0, results: 0,
   langs: ['en-IE', 'en-GB', 'en-US'], li: 0,
   android: /Android/i.test(navigator.userAgent), haltedAt: 0,   // Chrome on Android: one sentence per listen, and it needs a pause between listens
@@ -414,10 +420,11 @@ const Ears = {
       let head = '';
       if (!this.android) for (let i = 0; i < e.results.length - 1; i++) head += e.results[i][0].transcript + ' ';   // Android repeats earlier words in each result
       const last = e.results[e.results.length - 1];
+      if (this.android && this.acc) head = this.acc + ' ';        // sentences already finished during this hold
       const alts = []; for (let k = 0; k < last.length; k++) alts.push(head + last[k].transcript);
       this.latest = alts;
       clearTimeout(this.deb);
-      if (this.held) return;                       // wait for the finger to lift
+      if (this.held) { if (this.android && last.isFinal) this.acc = alts[0]; return; }   // wait for the finger to lift
       if (last.isFinal) this.process(alts);
       else this.deb = setTimeout(() => this.process(alts), 1000);   // iPhone often never marks a result final
     };
@@ -441,7 +448,7 @@ const Ears = {
     catch (e) { this.lastError = 'start failed: ' + (e && e.message || e); setTimeout(() => this.sync(), 400); }
   },
   process(alts) {
-    this.halt(); this.latest = null;
+    this.halt(); this.latest = null; this.acc = '';
     if (Voice.speaking) return;                                   // guard 1 again
     const clean = alts.map(norm).filter(t => t && !isEcho(t));    // guard 2
     showHeard(alts[0] + (clean.length ? '' : ' (ignored, my own voice)'));
@@ -450,7 +457,7 @@ const Ears = {
   },
   /* Open the microphone for one instruction. */
   listen(mode, seconds) {
-    this.mode = mode; clearTimeout(this.tmo);
+    this.mode = mode; clearTimeout(this.tmo); this.acc = ''; this.latest = null;
     if (seconds) this.tmo = setTimeout(() => App.onSilence(mode), seconds * 1000);
     this.halt(); this.sync();
   },
@@ -459,7 +466,7 @@ const Ears = {
     this.held = false;
     try { this.rec && this.rec.stop(); } catch { /* ignore */ }
     clearTimeout(this.deb); clearTimeout(this.tmo);
-    if (this.latest) { const a = this.latest; this.deb = setTimeout(() => this.process(a), 700); }
+    if (this.latest) { const a = this.latest; this.deb = setTimeout(() => this.process(a), this.android ? 1200 : 700); }
     else this.tmo = setTimeout(() => App.onSilence('command'), this.android ? 4000 : 1800);   // Android sends its result late
   }
 };
@@ -468,6 +475,24 @@ const Ears = {
 function parse(t) {
   t = t.replace(WAKE, ' ').replace(/\b(please|vibey)\b/g, ' ').replace(/\s+/g, ' ').trim();
   let m;
+  // Settings and screens by voice. These come first so that "go to settings" is not taken for a place.
+  if (/^(louder|volume up|speak up|speak louder|talk louder|(make|turn) (it|that|your voice|the voice|the volume) (louder|up)|turn up( (it|the volume|your voice|the voice))?|(increase|raise) (the |your )?(volume|voice)( of (your|the) voice)?)$/.test(t)) return { c: 'louder' };
+  if (/^(quieter|quiet|volume down|softer|speak quieter|speak softer|talk quieter|(make|turn) (it|that|your voice|the voice|the volume) (quieter|down|lower|softer)|turn down( (it|the volume|your voice|the voice))?|(decrease|lower|reduce) (the |your )?(volume|voice)( of (your|the) voice)?)$/.test(t)) return { c: 'quieter' };
+  if (/^(faster|speak faster|talk faster|speed up|(increase|raise) (the |your )?(voice )?speed)$/.test(t)) return { c: 'faster' };
+  if (/^(slower|speak slower|talk slower|speak more slowly|slow down|(decrease|lower|reduce) (the |your )?(voice )?speed)$/.test(t)) return { c: 'slower' };
+  if (/^(stronger|(stronger|more|harder) (vibration|vibrations|pulses|buzzing)|vibrate (stronger|harder|more)|(increase|raise) (the )?(vibration|vibration strength|strength))$/.test(t)) return { c: 'stronger' };
+  if (/^(weaker|gentler|(weaker|less|softer|gentler) (vibration|vibrations|pulses|buzzing)|vibrate (weaker|softer|less)|(decrease|lower|reduce) (the )?(vibration|vibration strength|strength))$/.test(t)) return { c: 'weaker' };
+  if (/^(open|show|go to)( the| my)? settings$|^settings$/.test(t)) return { c: 'settings' };
+  if (/^(open|show|go to)( the| my)? buttons$|^buttons$/.test(t)) return { c: 'buttons' };
+  if (/^(open|show|go to)( the| my)? map$|^map$/.test(t)) return { c: 'where' };
+  if (/^(go )?back$|^(go to |open |show )?(the )?(home|main|start) (screen|page)$|^close( (the )?(settings|map|buttons))?$/.test(t)) return { c: 'homescreen' };
+  if (/\bvoice\b/.test(t) && /^(change|switch|use|set|try|next|another|different|other|female|male)\b/.test(t))
+    return { c: 'voice', name: t.replace(/\b(change|switch|use|set|try|to|the|your|a|an|voice|different|another|other|new|next|one)\b/g, ' ').replace(/\s+/g, ' ').trim() };
+  // ("hey vibey" itself has already been stripped from the sentence by this point)
+  if (/^(turn|switch) on( listening)?$|^(turn|switch) (listening )?on$/.test(t)) return { c: 'wakeon' };
+  if (/^(turn|switch) off( listening)?$|^(turn|switch) (listening )?off$/.test(t)) return { c: 'wakeoff' };
+  if (/^(start|keep) listening( for (hey vibey|me))?$|^(turn|switch) on (hey vibey|the wake word|voice activation)$|^(turn|switch) (hey vibey|the wake word|voice activation) on$/.test(t)) return { c: 'wakeon' };
+  if (/^stop listening( for (hey vibey|me))?$|^(turn|switch) off (hey vibey|the wake word|voice activation)$|^(turn|switch) (hey vibey|the wake word|voice activation) off$/.test(t)) return { c: 'wakeoff' };
   if (/^(stop|cancel|halt|end)( (it|now|guiding|navigation|the route|route))?$/.test(t)) return { c: 'stop' };
   if (/^(take|bring|guide|get|walk) me (back )?(to )?(my )?home$|^(go|navigate|walk) (back )?home$/.test(t)) return { c: 'home' };
   if ((m = t.match(/^(?:take|bring|guide|get|walk) me to (?:the |a |an |my )?(?:nearest |closest )?(.+)$/) ||
@@ -476,8 +501,6 @@ function parse(t) {
   if ((m = t.match(/^(?:where is|wheres|where s|which way is|which way to|point (?:me )?(?:to|at)|find)(?: the| a| an| my)?(?: nearest| closest)? (.+)$/))) return { c: 'point', place: m[1] };
   if (/^(yes )?(take|guide|bring|walk) me there$|^go there$/.test(t)) return { c: 'there' };
   if ((m = t.match(/^save (?:this|the|my) (?:place|location|spot)(?: as (?:my )?(.+))?$/))) return { c: 'save', name: m[1] || '' };
-  if (/^(louder|volume up|speak up|speak louder)$/.test(t)) return { c: 'louder' };
-  if (/^(quieter|quiet|volume down|softer|speak quieter)$/.test(t)) return { c: 'quieter' };
   if (/^(connect|reconnect)( (to )?(the |my )?(cap|vibey))?$/.test(t)) return { c: 'connect' };
   if (/^(repeat|repeat that|say that again|again|what did you say)$/.test(t)) return { c: 'repeat' };
   if (/^how far( is it| to go| now| left)?$|^how long( to go| left)?$/.test(t)) return { c: 'howfar' };
@@ -772,10 +795,10 @@ const App = {
     setStatus('Thinking…'); Pulse.ok();
     let o;
     try { o = await getJSON(relay() + '/ask?t=' + encodeURIComponent(text), {}, 9000); } catch { return sorry(); }
-    const ok = ['go', 'point', 'home', 'where', 'stop', 'save', 'louder', 'quieter', 'connect', 'repeat', 'howfar', 'whatnext', 'help'];
+    const ok = ['go', 'point', 'home', 'where', 'stop', 'save', 'louder', 'quieter', 'faster', 'slower', 'stronger', 'weaker', 'settings', 'buttons', 'homescreen', 'voice', 'wakeon', 'wakeoff', 'connect', 'repeat', 'howfar', 'whatnext', 'help'];
     if (ok.includes(o.action)) {
       if ((o.action === 'go' || o.action === 'point') && !norm(o.place)) return sorry();
-      return this.run({ c: o.action, place: norm(o.place || ''), name: norm(o.place || '') });
+      return this.run({ c: o.action, place: norm(o.place || ''), name: o.action === 'voice' ? norm(o.place || '').replace(/\b(voice|different|another|next|other|new)\b/g, '').trim() : norm(o.place || '') });
     }
     const say = String(o.say || '').replace(/\s+/g, ' ').trim().slice(0, 200);
     // Belt and braces: the AI is told never to judge safety, and anything that sounds like it is thrown away here.
@@ -823,11 +846,28 @@ const App = {
       case 'stop': return this.stop();
       case 'save': return this.savePlace(cmd.name);
       case 'louder': case 'quieter': return this.loudness(cmd.c === 'louder' ? 1 : -1);
+      case 'faster': case 'slower': return this.step('speed', cmd.c === 'faster' ? 1 : -1);
+      case 'stronger': case 'weaker': return this.step('strength', cmd.c === 'stronger' ? 1 : -1);
+      case 'settings': case 'buttons': {
+        if (Guide.on || Point.on) return Voice.say('I am guiding you. Say stop first.');
+        show(cmd.c === 'settings' ? 'settings' : 'pad'); return Voice.say(cmd.c === 'settings' ? 'Settings.' : 'Buttons.');
+      }
+      case 'homescreen': {
+        if (Guide.on || Point.on) return Voice.say('I am guiding you. Say stop first.');
+        if (screen === 'confirm') return this.answer(false);
+        show('home'); return Voice.say('Home.');
+      }
+      case 'voice': return this.voice(cmd.name);
+      case 'wakeon': case 'wakeoff': {
+        S.wake = cmd.c === 'wakeon'; save(); Pulse.ok(); if (S.wake) { Ears.wakeBroken = false; Ears.quickFails = 0; }
+        if (screen === 'settings') Settings.render();
+        return Voice.say(S.wake ? 'Listen for Hey Vibey, on.' : 'Listen for Hey Vibey, off. Hold the button to talk.');
+      }
       case 'connect': return this.connect();
       case 'repeat': return Voice.say(Voice.last || 'Nothing to repeat.');
       case 'howfar': return Guide.on ? Voice.say(Guide.howFar()) : Voice.say('I am not guiding you anywhere.');
       case 'whatnext': return Guide.on ? Voice.say(Guide.whatNext()) : Voice.say('I am not guiding you anywhere.');
-      case 'help': Pulse.ok(); return Voice.say('Ask me to take you to a place, or ask where a place is and I will point to it. Or say: where am I, how far, what is next, repeat, save this place, stop, louder, quieter, or connect.');
+      case 'help': Pulse.ok(); return Voice.say('Ask me to take you to a place, or ask where a place is and I will point to it. Or say: where am I, how far, what is next, repeat, save this place, stop, louder, quieter, faster, slower, stronger, weaker, change voice, settings, go back, or connect.');
     }
   },
   fail(msg) { Pulse.error(); if (!['home', 'pad', 'settings'].includes(screen)) show('home'); return Voice.say(msg); },
@@ -953,9 +993,27 @@ const App = {
     if (screen === 'settings') Settings.render();
     if (screen === 'pad') renderPadPlaces();
   },
+  step(k, d) {             // voice speed or vibration strength, by voice
+    const s = Settings.steppers.find(s => s.k === k), v = Math.min(5, Math.max(1, S[k] + d));
+    S[k] = v; save(); if (s.after) s.after(); else Pulse.ok();
+    if (screen === 'settings') Settings.render();
+    return Voice.say(`${s.label}, ${s.text(v)}.`);
+  },
+  async voice(want) {      // choose one of the relay's voices: by name, or the next one round
+    const names = Natural.names.length ? Natural.names : await Natural.voices();
+    if (!names.length) { Pulse.error(); return Voice.say('Only one voice is set up at the moment.'); }
+    const all = ['', ...names], w = norm(want || '');
+    let pick = w ? all.find(n => n && norm(n) === w) || all.find(n => n && norm(n).includes(w)) : undefined;
+    if (pick === undefined) { if (w && w !== 'default' && w !== 'first') { Pulse.error(); return Voice.say(`I do not have that voice. I have: ${names.join(', ')}.`); } pick = w ? '' : all[(all.indexOf(S.voice) + 1) % all.length]; }
+    S.voice = pick; save(); Natural.mem.clear(); Pulse.ok();
+    if (screen === 'settings') Settings.render();
+    await Voice.say(pick ? `This is the ${pick} voice.` : 'This is the first voice.');
+    Natural.warm();
+  },
   loudness(d) {
     const v = Math.min(5, Math.max(1, S.volume + d));
     const edge = v === S.volume; S.volume = v; save(); Pulse.ok();
+    if (screen === 'settings') Settings.render();
     Voice.say(edge ? (d > 0 ? 'Already at the loudest.' : 'Already at the quietest.') : (d > 0 ? 'Louder.' : 'Quieter.'));
   },
   connect() {
@@ -1106,7 +1164,6 @@ const Guide = {
       if (hz.refuse) throw new Error('route not checked');          // the safety check could not run: keep the old route and try again
       Object.assign(this, { route, idx: 0, s: 0, off: 0, fails: 0, zone: null });
       MapView.route('mapGuide', route.pts);
-      Sound.tone(523, 120, { type: 'sine', gain: 0.25 }); Sound.tone(784, 200, { type: 'sine', gain: 0.25, at: 0.12 });
       if (hz.warn.length) Voice.say(`Warning: ${hz.warn.join(', and ')}.`);
     } catch {
       if (this.on && this.dest === dest) this.fails++;
@@ -1283,8 +1340,9 @@ const Settings = {
       'Facing, as used for guiding: ' + (h => h ? `${Math.round(h.deg)}° from ${h.src}` : 'not trusted right now')(Geo.heading()),
       'Bluetooth: ' + (navigator.bluetooth ? 'available' : 'not in this browser (step 3 needs the Bluefy browser on iPhone)')
     ].map(t => `<li>${esc(t)}</li>`).join('');
-    if (document.activeElement !== $('#relayText')) $('#relayText').value = S.relay || DEFAULT_RELAY;
-    $('#log').textContent = Cap.log.slice().reverse().join('\n') || 'Nothing sent yet.';
+    $('#voiceList').innerHTML = Natural.names.length
+      ? ['', ...Natural.names].map(n => `<button class="big toggle" data-voice="${esc(n)}" aria-pressed="${S.voice === n}">${n ? esc(n) : 'First voice'}${S.voice === n ? ': in use' : ''}</button>`).join('')
+      : '<p>One voice is set up.</p>';
   },
   click(e) {
     const b = e.target.closest('button'); if (!b) return;
@@ -1299,7 +1357,8 @@ const Settings = {
       liveMode();
       Voice.say(`${t.label.split(' (')[0]}, ${S[k] ? 'on' : 'off'}.`, { now: true }); this.render(); Ears.sync();
       $(`[data-toggle="${k}"]`).focus();
-    } else if (b.dataset.go) { App.go(S.places[+b.dataset.go].name); }
+    } else if (b.dataset.voice != null) { App.voice(b.dataset.voice || 'default'); }
+    else if (b.dataset.go) { App.go(S.places[+b.dataset.go].name); }
     else if (b.dataset.del) {
       const [p] = S.places.splice(+b.dataset.del, 1); save(); Pulse.ok(); Voice.say(`Deleted ${p.name}.`, { now: true }); this.render();
     }
@@ -1315,7 +1374,7 @@ function gesture(fn) { return e => { Ears.inGesture = true; Sound.unlock(); Voic
 
 $('#startBtn').addEventListener('click', gesture(() => {
   if (store.get('compass') && !(window.DeviceOrientationEvent && DeviceOrientationEvent.requestPermission)) Geo.compass();
-  keepAwake(); Natural.warm();
+  keepAwake(); Natural.voices().then(() => Natural.warm());
   if (!S.setupDone) return Setup.begin();
   // Returning visit: reconnect by itself and go straight to Home.
   Geo.watch();
@@ -1370,6 +1429,11 @@ $('#pretendBtn').addEventListener('click', gesture(() => {
   b.addEventListener('click', gesture(() => { if (Date.now() - downAt > 1500 && screen === 'home') App.startListening(false); }));
   b.addEventListener('contextmenu', e => e.preventDefault());
 }
+$('#homeBtn').addEventListener('click', gesture(() => {
+  if (screen === 'confirm') return App.answer(false);
+  if (screen === 'listening') App.endListening();
+  show('home'); Voice.say('Home.', { now: true });
+}));
 $('#listenCancel').addEventListener('click', gesture(() => { App.endListening(); Voice.say('Cancelled.'); }));
 $('#yesBtn').addEventListener('click', gesture(() => App.answer(true)));
 $('#noBtn').addEventListener('click', gesture(() => App.answer(false)));

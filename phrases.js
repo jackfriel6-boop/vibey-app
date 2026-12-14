@@ -104,5 +104,10 @@ window.VIBEY_PHRASES = [
   "right",
   "I have stopped pointing.",
   "Ask me where a place is first.",
-  "Ask me to take you to a place, or ask where a place is and I will point to it. Or say: where am I, how far, what is next, repeat, save this place, stop, louder, quieter, or connect."
+  "Ask me to take you to a place, or ask where a place is and I will point to it. Or say: where am I, how far, what is next, repeat, save this place, stop, louder, quieter, faster, slower, stronger, weaker, change voice, settings, go back, or connect.",
+  "I am guiding you. Say stop first.",
+  "Listen for Hey Vibey, on.",
+  "Listen for Hey Vibey, off. Hold the button to talk.",
+  "Only one voice is set up at the moment.",
+  "This is the first voice.",
 ];
