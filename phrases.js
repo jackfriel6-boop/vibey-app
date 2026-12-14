@@ -81,6 +81,7 @@ window.VIBEY_PHRASES = [
   "The voice relay did not answer. The message is on screen.",
   "This device has no compass.",
   "To stop, hold the screen for two seconds.",
+  "Location is blocked. In the phone Settings, open Apps, Chrome, Permissions, Location, and choose Allow. Then reopen Vibey.",
   "Vibey is ready. Pretend cap connected.",
   "Vibey is ready.",
   "Cap connected.",

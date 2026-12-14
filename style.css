@@ -158,6 +158,19 @@ button.alt,.small,.toggle[aria-pressed=false],.step button{box-shadow:inset 0 0 
 .capbig circle.on{filter:drop-shadow(0 0 9px var(--blue2))}
 .warn{border-radius:18px}
 
+/* The small cap strip is gone from every page. The cap appears only while guiding, on the lower half of the screen. */
+#capstrip{display:none!important}
+#guideCap{display:none}
+#app[data-screen=guiding] #mapGuide{flex:1;margin:0 -16px;border-radius:0;min-height:0}
+#app[data-screen=guiding] .guidepanel{flex:1;min-height:0;margin-top:0;display:grid;grid-template:"cap cap" 1fr "info arrow" auto / 1fr auto;
+  gap:6px 12px;padding:10px 16px 14px;background:var(--panel);box-shadow:none}
+#app[data-screen=guiding] .capbig{grid-area:cap;width:100%;max-width:none;height:100%;min-height:0}
+#app[data-screen=guiding] .guideinfo{grid-area:info}
+#app[data-screen=guiding] #arrow{grid-area:arrow;align-self:center}
+#app[data-screen=guiding] #guideStop{min-height:52px;font-size:18px;background:transparent;box-shadow:none;color:var(--soft);touch-action:none}
+#app[data-screen=guiding]{touch-action:none;user-select:none;-webkit-user-select:none}
+#app.holding[data-screen=guiding] #guideStop{color:#fff;background:var(--blue)}
+
 /* Home button: bottom right corner on every screen except Home itself, the welcome, and while guiding */
 footer{display:flex;align-items:center;gap:10px}
 .foottext{flex:1}

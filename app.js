@@ -413,10 +413,11 @@ const Ears = {
     if (this.android && Date.now() - this.haltedAt < 450) { clearTimeout(this.wait); this.wait = setTimeout(() => this.sync(), 470); return; }
     const rec = new this.SR(), g = ++this.gen, t0 = Date.now(), gesture = this.inGesture;
     rec.lang = this.langs[this.li]; rec.continuous = !this.android; rec.interimResults = true; rec.maxAlternatives = 3;
-    rec.onstart = () => { this.starts++; if (g === this.gen) { this.micOK = true; if (gesture) this.wakeBroken = false; } };
+    rec.onstart = () => { this.starts++; if (g === this.gen && this.cue && this.mode === 'command') { this.cue = false; Sound.listenCue(); }   // the tone means: speak now
+      if (g === this.gen) { this.micOK = true; if (gesture) this.wakeBroken = false; } };
     rec.onresult = e => {
       if (g !== this.gen) return;
-      this.results++;
+      this.results++; this.fresh = false;
       let head = '';
       if (!this.android) for (let i = 0; i < e.results.length - 1; i++) head += e.results[i][0].transcript + ' ';   // Android repeats earlier words in each result
       const last = e.results[e.results.length - 1];
@@ -444,7 +445,7 @@ const Ears = {
       if (this.quickFails > 5) { this.wakeBroken = true; App.wakeUnavailable(); }
       setTimeout(() => this.sync(), this.quickFails ? 800 : 250);
     };
-    try { rec.start(); this.rec = rec; this.running = true; }
+    try { rec.start(); this.rec = rec; this.running = true; this.fresh = true; }
     catch (e) { this.lastError = 'start failed: ' + (e && e.message || e); setTimeout(() => this.sync(), 400); }
   },
   process(alts) {
@@ -457,8 +458,13 @@ const Ears = {
   },
   /* Open the microphone for one instruction. */
   listen(mode, seconds) {
+    // If the microphone is already open waiting for "Hey Vibey" and has heard nothing yet, keep that session.
+    // Restarting it costs about a second on Android, and the first words of the command were being lost.
+    const reuse = mode === 'command' && this.mode === 'wake' && this.running && this.rec && this.fresh;
     this.mode = mode; clearTimeout(this.tmo); this.acc = ''; this.latest = null;
     if (seconds) this.tmo = setTimeout(() => App.onSilence(mode), seconds * 1000);
+    if (reuse) { this.cue = false; if (mode === 'command') Sound.listenCue(); return; }
+    this.cue = mode === 'command';
     this.halt(); this.sync();
   },
   sleep() { this.mode = 'wake'; this.held = false; clearTimeout(this.tmo); this.halt(); this.sync(); },
@@ -552,7 +558,8 @@ const Geo = {
       .catch(e => { this.err = ['', 'blocked', 'no position available', 'timed out'][e.code] || 'error'; throw e; });
   },
   why(e) {                         // a spoken reason for a failed position
-    if (e && e.code === 1) return 'Location is blocked for this page. In iPhone Settings, open Apps, Safari, Location, and choose Allow. Then reload Vibey.';
+    if (e && e.code === 1) return ANDROID ? 'Location is blocked. In the phone Settings, open Apps, Chrome, Permissions, Location, and choose Allow. Then reopen Vibey.'
+      : 'Location is blocked for this page. In iPhone Settings, open Apps, Safari, Location, and choose Allow. Then reload Vibey.';
     return 'I am still waiting for a GPS position. Go outside or stand by a window, then ask again.';
   },
   compass() {
@@ -816,7 +823,7 @@ const App = {
     Voice.stop(); Voice.speaking = false;
     if (screen !== 'listening') this.back = screen === 'confirm' ? 'home' : screen;
     show('listening'); setStatus('Listening.');
-    Sound.listenCue(); Pulse.listening();
+    Pulse.listening();
     Ears.held = held;
     Ears.listen('command', held ? 0 : 7);
     if (!Ears.SR) { this.endListening(); Voice.say('Voice control does not work in this browser. Use the Buttons screen.'); }
@@ -1193,7 +1200,7 @@ const Point = {
   on: false, timer: null, t: null,
   start(t) {
     Object.assign(this, { on: true, t, n: 0, noHead: 0, turnSide: null, zone: null });
-    show('guiding'); $('#guideStop').textContent = 'Hold for 2 seconds to stop pointing';
+    show('guiding'); $('#guideStop').textContent = 'Hold anywhere for 2 seconds to stop pointing';
     setTimeout(() => { if (Geo.pos) { MapView.route('mapGuide', [[Geo.pos.latitude, Geo.pos.longitude], [t.lat, t.lon]], true); MapView.fit('mapGuide'); } }, 60);
     this.timer = setInterval(() => this.tick(), 1000);
   },
@@ -1220,7 +1227,7 @@ const Point = {
     this.zone = zone;
     Guide.draw(diff, d, { F: 'Straight ahead', FL: 'Ahead, to the left', FR: 'Ahead, to the right', L: 'To your left', R: 'To your right', BL: 'Behind you. Turn left', BR: 'Behind you. Turn right' }[zone]);
   },
-  end() { if (!this.on) return; this.on = false; clearInterval(this.timer); Cap.stop(); $('#guideStop').textContent = 'Hold for 2 seconds to stop'; }
+  end() { if (!this.on) return; this.on = false; clearInterval(this.timer); Cap.stop(); $('#guideStop').textContent = 'Hold anywhere for 2 seconds to stop'; }
 };
 
 /* A pretend walk, for trying the app indoors. It feeds made-up GPS positions into the real guiding code. */
@@ -1425,7 +1432,9 @@ $('#pretendBtn').addEventListener('click', gesture(() => {
     if (Date.now() - downAt < 400) { Ears.held = false; clearTimeout(Ears.tmo); Ears.tmo = setTimeout(() => App.onSilence('command'), 7000); }
     else Ears.release();
   };
-  b.addEventListener('pointerup', up); b.addEventListener('pointercancel', up);
+  // The button disappears under the finger when the Listening screen opens, so the lift is watched on the whole window.
+  window.addEventListener('pointerup', up, true); window.addEventListener('pointercancel', up, true);
+  window.addEventListener('touchend', e => { if (!e.touches.length) up(); }, true); window.addEventListener('touchcancel', up, true);
   b.addEventListener('click', gesture(() => { if (Date.now() - downAt > 1500 && screen === 'home') App.startListening(false); }));
   b.addEventListener('contextmenu', e => e.preventDefault());
 }
@@ -1438,17 +1447,25 @@ $('#listenCancel').addEventListener('click', gesture(() => { App.endListening();
 $('#yesBtn').addEventListener('click', gesture(() => App.answer(true)));
 $('#noBtn').addEventListener('click', gesture(() => App.answer(false)));
 /* Pocket lock: while guiding, a brush against the screen must not stop the route.
-   Stopping needs a press held for a second and a half. With speech off (VoiceOver users), a VoiceOver double tap stops. */
+   Stopping needs a finger held still anywhere on the screen for two seconds.
+   With speech off (VoiceOver users), a VoiceOver double tap on the bottom bar stops. */
 {
-  const b = $('#guideStop'); let t = null, downAt = 0, hinted = 0;
-  b.addEventListener('pointerdown', gesture(() => { downAt = Date.now(); clearTimeout(t); t = setTimeout(() => { t = null; if (Guide.on || Point.on) App.stop(); }, 1500); }));
+  const b = $('#guideStop'); let t = null, downAt = 0, hinted = 0, at = null;
+  const busy = () => (Guide.on || Point.on) && screen === 'guiding';
+  const clear = () => { if (t) { clearTimeout(t); t = null; } app.classList.remove('holding'); };
+  app.addEventListener('pointerdown', gesture(e => {
+    if (!busy()) return;
+    downAt = Date.now(); at = [e.clientX, e.clientY]; clear(); app.classList.add('holding');
+    t = setTimeout(() => { clear(); if (busy()) App.stop(); }, 2000);
+  }));
+  window.addEventListener('pointermove', e => { if (t && at && Math.hypot(e.clientX - at[0], e.clientY - at[1]) > 30) clear(); }, true);
   const up = () => {
-    if (!t) return; clearTimeout(t); t = null;
-    if ((Guide.on || Point.on) && Date.now() - hinted > 6000) { hinted = Date.now(); Voice.say('To stop, hold the screen for two seconds.'); }
+    if (!t) return; clear();
+    if (busy() && Date.now() - downAt > 250 && Date.now() - hinted > 15000) { hinted = Date.now(); Voice.say('To stop, hold the screen for two seconds.'); }
   };
-  b.addEventListener('pointerup', up); b.addEventListener('pointercancel', up); b.addEventListener('pointerleave', up);
-  b.addEventListener('click', gesture(() => { if (!S.speak && (Guide.on || Point.on) && Date.now() - downAt > 800) App.stop(); }));
-  b.addEventListener('contextmenu', e => e.preventDefault());
+  window.addEventListener('pointerup', up, true); window.addEventListener('pointercancel', up, true);
+  b.addEventListener('click', gesture(() => { if (!S.speak && busy() && Date.now() - downAt > 800) App.stop(); }));
+  app.addEventListener('contextmenu', e => { if (busy()) e.preventDefault(); });
 }
 $('#nextBtn').addEventListener('click', gesture(() => App.nextPlace()));
 $('#practiceBtn').addEventListener('click', gesture(() => { Voice.say('Practice walk. No GPS is used.', { now: true }); Practice.start(); }));
