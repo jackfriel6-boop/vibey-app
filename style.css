@@ -119,4 +119,43 @@ pre{font:14px/1.4 ui-monospace,Menlo,Consolas,monospace;background:var(--panel);
 footer{margin:0 16px 12px;padding:10px 14px;background:var(--panel);border-radius:16px;min-height:66px}
 #status{margin:0;font-size:19px;font-weight:600}
 #heard{margin:2px 0 0;font-size:14px;color:var(--soft);min-height:1.3em}
-@media (prefers-reduced-motion:reduce){*{transition:none!important}}
+
+
+/* ---------- Halo look (chosen 14 Dec): a glowing ring is the brand; screens rise into place ---------- */
+:root{--panel:#161a21;--panel2:#1e232c}
+#app{background:radial-gradient(120% 55% at 50% 0%,#0e1a33 0%,#000 62%)}
+section{animation:rise .5s cubic-bezier(.2,.8,.2,1)}
+@keyframes rise{from{opacity:0;transform:translateY(26px) scale(.975)}to{opacity:1;transform:none}}
+button{border-radius:26px;box-shadow:0 8px 22px rgba(26,99,216,.32)}
+button.alt,.small,.toggle[aria-pressed=false],.step button{box-shadow:inset 0 0 0 2px var(--line)}
+.huge,.whole{border-radius:32px}
+.pill{background:rgba(30,35,44,.9)}
+#capstrip,footer,form,.step,.place,.guidepanel{border-radius:24px}
+.talk{background:radial-gradient(circle at 50% 32%,#3d86f5,#1a63d8 68%);
+  box-shadow:0 0 0 12px rgba(127,178,255,.18),0 0 0 28px rgba(127,178,255,.08),0 0 54px rgba(26,99,216,.75);
+  animation:breathe 4s ease-in-out infinite}
+@keyframes breathe{50%{box-shadow:0 0 0 16px rgba(127,178,255,.2),0 0 0 36px rgba(127,178,255,.07),0 0 70px rgba(26,99,216,.85)}}
+
+/* Listening: dark, with a bright orb and rings spreading from it */
+#app[data-screen=listening]{--bg:#000;--panel:#161a21;--panel2:#1e232c;--line:#3a404b;--soft:#c3c9d4;--blue:#1a63d8;--onblue:#fff;
+  background:radial-gradient(90% 60% at 50% 38%,#12306b 0%,#000 70%)}
+#app[data-screen=listening] .pill.on{background:var(--blue);color:#fff}
+#app[data-screen=listening] h1{font-size:44px;margin:0;text-align:center}
+#app[data-screen=listening] .hint{margin:0 0 auto;text-align:center}
+.halo{position:relative;flex:1;display:flex;align-items:center;justify-content:center;min-height:160px}
+.orb{width:36vw;max-width:170px;aspect-ratio:1;border-radius:50%;background:radial-gradient(circle at 50% 32%,#fff,#7fb2ff 62%);box-shadow:0 0 70px rgba(127,178,255,.9)}
+.ring{position:absolute;left:50%;top:50%;width:min(78vw,340px);aspect-ratio:1;border-radius:50%;border:3px solid var(--blue2);
+  transform:translate(-50%,-50%) scale(.45);opacity:0;animation:ring 1.7s ease-out infinite}
+.ring+.ring{animation-delay:.55s}
+@keyframes ring{0%{opacity:.85;transform:translate(-50%,-50%) scale(.45)}100%{opacity:0;transform:translate(-50%,-50%) scale(1.3)}}
+
+/* Guiding: the map fills the screen and the cap floats over it */
+.map{position:relative;z-index:0;border-radius:24px}
+#app[data-screen=guiding] #mapGuide{margin:0 -16px;border-radius:0}
+#app[data-screen=guiding] .guidepanel{position:relative;z-index:2;margin-top:-92px;background:rgba(22,26,33,.96);
+  box-shadow:0 0 0 1px #2c323c,0 14px 34px rgba(0,0,0,.6)}
+#app[data-screen=guiding] #guideStop{position:relative;z-index:2}
+.capbig circle.on{filter:drop-shadow(0 0 9px var(--blue2))}
+.warn{border-radius:18px}
+
+@media (prefers-reduced-motion:reduce){*{transition:none!important;animation:none!important}}

@@ -47,6 +47,9 @@ function show(name) {
   app.dataset.screen = name;
   const h = $(`[data-s="${name}"] h1`);
   if (h) h.focus({ preventScroll: true });
+  // One warm two-note chime per stage, so the journey can be followed without looking.
+  const chime = { confirm: [440, 587], guiding: [523, 784], arrived: [784, 1047], map: [392, 523], pad: [392, 494], settings: [392, 466] }[name];
+  if (chime) { Sound.tone(chime[0], 180, { type: 'triangle', gain: 0.22 }); Sound.tone(chime[1], 320, { type: 'triangle', gain: 0.22, at: 0.13 }); }
   if (name === 'settings') Settings.render();
   if (name === 'pad') renderPadPlaces();
 }
@@ -531,12 +534,28 @@ const Geo = {
   },
   compass() {
     if (this.listening) return; this.listening = true;
+    // Smooth the needle a little: phone compasses jitter by several degrees even when held still.
+    const set = d => {
+      if (this.compassDeg == null || Date.now() - (this.compassAt || 0) > 3000) this.compassDeg = d;
+      else this.compassDeg = (this.compassDeg + ((((d - this.compassDeg) % 360) + 540) % 360 - 180) * 0.35 + 360) % 360;
+      this.compassAt = Date.now();
+    };
     window.addEventListener('deviceorientation', e => {
       this.beta = e.beta;
-      if (e.webkitCompassHeading != null) { this.compassDeg = e.webkitCompassHeading; this.compassAcc = e.webkitCompassAccuracy; }   // iPhone
-      else if (e.absolute && e.alpha != null) this.compassDeg = (360 - e.alpha) % 360;
+      if (e.webkitCompassHeading != null) { set(e.webkitCompassHeading); this.compassAcc = e.webkitCompassAccuracy; }   // iPhone
+      else if (e.absolute && e.alpha != null) set(this.fromAngles(e.alpha, e.beta, e.gamma));
     });
-    window.addEventListener('deviceorientationabsolute', e => { if (e.alpha != null && this.compassAcc == null) { this.beta = e.beta; this.compassDeg = (360 - e.alpha) % 360; } });
+    window.addEventListener('deviceorientationabsolute', e => { if (e.alpha != null && this.compassAcc == null) { this.beta = e.beta; set(this.fromAngles(e.alpha, e.beta, e.gamma)); } });
+  },
+  /* Android gives three raw angles. Lying flat, the top of the phone is the pointer. Held up in the hand
+     (tilted more than about 35 degrees) the back of the phone is the pointer, which is the way the person
+     faces when they hold the screen towards themselves. The second formula is the W3C one. */
+  fromAngles(alpha, beta, gamma) {
+    if (beta == null || Math.abs(beta) < 35) return (360 - alpha) % 360;
+    const x = rad(beta), y = rad(gamma || 0), z = rad(alpha);
+    const vx = -Math.cos(z) * Math.sin(y) - Math.sin(z) * Math.sin(x) * Math.cos(y);
+    const vy = -Math.sin(z) * Math.sin(y) + Math.cos(z) * Math.sin(x) * Math.cos(y);
+    return (deg(Math.atan2(vx, vy)) + 360) % 360;
   },
   /* Which way is the person facing? Returns null when we do not trust any source,
      and then the app gives no left or right pulses at all.
@@ -547,7 +566,7 @@ const Geo = {
     const c = this.pos;
     if (c && c.speed != null && c.speed >= 0.7 && c.heading != null && !isNaN(c.heading)) return { deg: c.heading, src: 'walking' };
     const accOK = this.compassAcc == null || (this.compassAcc >= 0 && this.compassAcc <= 40);
-    const flat = this.beta == null || (this.beta > -20 && this.beta < 75);
+    const flat = this.beta == null || (this.beta > -30 && this.beta < 110);   // any normal way of holding it; not face down or upside down
     if (this.compassDeg != null && accOK && flat) return { deg: this.compassDeg, src: 'compass' };
     return null;
   }
@@ -958,11 +977,12 @@ const App = {
 const Guide = {
   on: false, timer: null, dest: null, route: null,
   start(dest) {
-    Object.assign(this, { on: true, dest, route: dest.route, idx: 0, s: 0, n: 0, off: 0, state: 'go', zone: null, lastReroute: 0, noHead: 0, back: 0, turnSide: null });
+    Object.assign(this, { on: true, dest, route: dest.route, idx: 0, s: 0, n: 0, off: 0, state: 'go', zone: null, lastReroute: 0, noHead: 0, back: 0, turnSide: null,
+      sm: null, jump: 0, weak: 0, fails: 0, rerouting: false, facing: 1, faced: 0 });
     Point.end(); show('guiding'); Cap.send('N,1'); this.draw(null, dest.route.total);
     setTimeout(() => { MapView.route('mapGuide', dest.route.pts); if (Geo.pos) MapView.here('mapGuide', Geo.pos, 18); }, 60);
     Voice.say(`Guiding to ${dest.name}. I give direction only. Use your cane, and you decide when to cross.`, { now: true });
-    if (!Geo.heading()) Voice.say('Hold the phone flat with its top pointing ahead, or start walking.');
+    if (!Geo.heading()) Voice.say('Hold the phone in front of you, or start walking.');
     this.timer = setInterval(() => this.tick(), 1000);
   },
   /* Nearest point on the route: which segment, how far along, how far to the side. */
@@ -989,19 +1009,40 @@ const Guide = {
     const t = (s - cum[i]) / ((cum[i + 1] - cum[i]) || 1);
     return [pts[i][0] + (pts[i + 1][0] - pts[i][0]) * t, pts[i][1] + (pts[i + 1][1] - pts[i][1]) * t];
   },
+  /* A steadier position. Phone GPS wanders by several metres from second to second, so each new reading
+     only pulls the position part of the way, and a sudden leap is ignored unless it persists. */
+  fix(c) {
+    const p = [c.latitude, c.longitude];
+    if (!this.sm) { this.sm = p; return p; }
+    if (metres(this.sm, p) > Math.max(25, c.accuracy * 2) && this.jump < 3) { this.jump++; return this.sm; }
+    this.jump = 0;
+    const k = Math.max(0.3, Math.min(0.85, 10 / (c.accuracy || 10)));
+    this.sm = [this.sm[0] + (p[0] - this.sm[0]) * k, this.sm[1] + (p[1] - this.sm[1]) * k];
+    return this.sm;
+  },
   hold(state, text, speech) {              // stop giving directions until things are trustworthy again
     if (this.state !== state) { this.state = state; Cap.stop(); Pulse.stopped(); Voice.say(speech, { now: true }); }
     this.draw(null, null, text);
   },
   tick() {
     const c = Geo.pos, r = this.route; this.n++;
-    if (!c || Date.now() - Geo.at > 15000 || c.accuracy > 35)
-      return this.hold('weak', 'GPS weak. Stop.', 'The GPS signal is weak. Stop and wait.');
-    if (this.state === 'reroute') return;
-    const here = [c.latitude, c.longitude], pr = this.project(here);
-    MapView.here('mapGuide', c);
-    if (pr.d > Math.max(25, c.accuracy * 1.5)) { if (++this.off >= 6) return this.reroute(here); }
-    else this.off = 0;
+    // A weak signal has to last five seconds before the app says anything: one bad reading is normal in a street.
+    if (!c || Date.now() - Geo.at > 15000 || c.accuracy > 50) {
+      if (!c || ++this.weak >= 5) return this.hold('weak', 'GPS weak. Stop.', 'The GPS signal is weak. Stop and wait.');
+    } else this.weak = 0;
+    const raw = this.fix(c), pr = this.project(raw);
+    // Close to the route: lock the position onto the path, so the dot and the directions stay steady.
+    const here = pr.d <= Math.max(15, c.accuracy) ? this.pointAt(pr.s) : raw;
+    MapView.here('mapGuide', { latitude: here[0], longitude: here[1], accuracy: c.accuracy });
+    // Off the route for eight seconds: find a new one quietly in the background. No announcement;
+    // the cap keeps steering back towards the path meanwhile.
+    if (pr.d > Math.max(30, c.accuracy * 1.5)) { if (++this.off >= 8) this.reroute(raw); }
+    else { this.off = 0; this.fails = 0; }
+    if (pr.d > 60) {                                   // too far from any checked path to steer safely: wait for the new route
+      this.zone = null; Cap.stop();
+      if (this.fails >= 3) { this.end(); show('home'); Pulse.stopped(); return Voice.say('I have lost the route, so I have stopped guiding. Ask again from where you are.', { now: true }); }
+      return this.draw(null, null, 'Finding a new route');
+    }
     if (this.state === 'weak') { Voice.say('The GPS is back.'); }
     this.state = 'go'; this.idx = pr.i; this.s = pr.s;
     const left = r.total - pr.s;
@@ -1030,12 +1071,19 @@ const Guide = {
     const away = a > 135;
     this.turnSide = away ? (this.turnSide || side) : null;
     const zone = a <= 25 ? 'F' : a <= 60 ? 'F' + side : away ? 'B' + this.turnSide : side;
-    if (zone !== this.zone || this.n % 4 === 0) {
+    if (zone !== this.zone || this.n % (this.facing ? 2 : 4) === 0) {
       ({ F: Pulse.straight, FL: () => Cap.pulse('FL', 1, 200), FR: () => Cap.pulse('FR', 1, 200), L: Pulse.left, R: Pulse.right,
         BL: () => Cap.pulse('L', 3, 120), BR: () => Cap.pulse('R', 3, 120) })[zone]();
     }
     this.back = away ? this.back + 1 : 0;
-    if (this.back === 4) Voice.say(`You are facing away from the route. Turn ${this.turnSide === 'L' ? 'left' : 'right'} until the front pulses.`);
+    if (this.facing) {                                  // the start: turn on the spot until the route is in front
+      if (zone === 'F') { if (++this.faced >= 2) { if (this.facing > 3) Voice.say('That is the way. Walk on.'); this.facing = 0; } }
+      else {
+        this.faced = 0;
+        if (this.facing === 3) Voice.say(`Turn ${(away ? this.turnSide : side) === 'L' ? 'left' : 'right'} slowly until the front pulses.`);
+        if (++this.facing > 40) this.facing = 0;         // moved on without it
+      }
+    } else if (this.back === 4) Voice.say(`You are facing away from the route. Turn ${this.turnSide === 'L' ? 'left' : 'right'} until the front pulses.`);
     this.zone = zone;
     this.draw(diff, left, { F: 'Straight on', FL: 'Bear left', FR: 'Bear right', L: 'Turn left', R: 'Turn right', BL: 'Turn round to the left', BR: 'Turn round to the right' }[zone]);
   },
@@ -1045,23 +1093,24 @@ const Guide = {
     if (text) { $('#guideText').textContent = text; if (!S.speak && text !== this.shown) setStatus(text); this.shown = text; }
     if (left != null) $('#guideDist').textContent = Math.round(left) + ' m';
   },
+  /* A new route, found quietly. The person hears nothing unless there is something they must know:
+     a new hazard warning, or a route the app refuses to follow. */
   async reroute(here) {
-    if (Date.now() - this.lastReroute < 20000) return this.hold('off', 'Off the route. Stop.', 'You are off the route. Stop.');
-    this.lastReroute = Date.now(); this.state = 'reroute'; Cap.stop(); Pulse.stopped();
-    this.draw(null, null, 'Off the route. Stop.');
-    Voice.say('You are off the route. Stop while I find a new one.', { now: true });
+    if (this.rerouting || Date.now() - this.lastReroute < 20000) return;
+    this.lastReroute = Date.now(); this.rerouting = true;
     const dest = this.dest;
     try {
       const route = await Maps.route(here, [dest.lat, dest.lon]), hz = await Maps.hazards(route);
       if (!this.on || this.dest !== dest) return;
-      if (hz.refuse) { this.end(); show('home'); Pulse.stopped(); return Voice.say(`I have stopped guiding. ${hz.refuse}`, { now: true }); }
-      Object.assign(this, { route, idx: 0, s: 0, off: 0, state: 'go', zone: null });
+      if (hz.refuse && hz.checked) { this.end(); show('home'); Pulse.stopped(); return Voice.say(`I have stopped guiding. ${hz.refuse}`, { now: true }); }
+      if (hz.refuse) throw new Error('route not checked');          // the safety check could not run: keep the old route and try again
+      Object.assign(this, { route, idx: 0, s: 0, off: 0, fails: 0, zone: null });
       MapView.route('mapGuide', route.pts);
-      Voice.say(`New route. ${sayDist(route.total)} to go.${hz.warn.length ? ' Warning: ' + hz.warn.join(', and ') + '.' : ''}`);
+      Sound.tone(523, 120, { type: 'sine', gain: 0.25 }); Sound.tone(784, 200, { type: 'sine', gain: 0.25, at: 0.12 });
+      if (hz.warn.length) Voice.say(`Warning: ${hz.warn.join(', and ')}.`);
     } catch {
-      if (!this.on || this.dest !== dest) return;
-      this.end(); show('home'); Pulse.stopped(); Voice.say('I could not find a new route, so I have stopped guiding.', { now: true });
-    }
+      if (this.on && this.dest === dest) this.fails++;
+    } finally { this.rerouting = false; }
   },
   howFar() { const left = this.route.total - this.s; return `${sayDist(left)} to go, about ${sayMins(left / this.route.total * this.route.secs)}.`; },
   whatNext() {

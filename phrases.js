@@ -4,6 +4,11 @@
 window.VIBEY_PHRASES = [
   "You are facing away from the route. Turn left until the front pulses.",
   "You are facing away from the route. Turn right until the front pulses.",
+  "Turn left slowly until the front pulses.",
+  "Turn right slowly until the front pulses.",
+  "That is the way. Walk on.",
+  "Hold the phone in front of you, or start walking.",
+  "I have lost the route, so I have stopped guiding. Ask again from where you are.",
   "Location is blocked for this page. In iPhone Settings, open Apps, Safari, Location, and choose Allow. Then reload Vibey.",
   "I am still waiting for a GPS position. Go outside or stand by a window, then ask again.",
   "The GPS signal is too weak here to plan a route. Go outside or stand by a window, then ask again.",
