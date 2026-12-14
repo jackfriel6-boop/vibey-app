@@ -24,6 +24,10 @@
 // ---- Settings you may change -------------------------------------------------
 // Motor pins, from the wearer's left to right: left, front-left, front, front-right, right.
 const int MOTOR_PINS[5] = { -1, -1, -1, -1, -1 };
+// EXAMPLE for an Adafruit ESP32-S3 Feather. These numbers are made up to show the format.
+// Replace them with the pins your motors are really soldered to, then delete the line above:
+//   const int MOTOR_PINS[5] = { 9, 10, 11, 12, 14 };
+// Until real pins are set, every pulse blinks the board's light only, which is safe on a fully wired cap.
 const int MOTOR_ON = HIGH;          // set to LOW if your driver switches on with a low signal
 
 #ifdef LED_BUILTIN
