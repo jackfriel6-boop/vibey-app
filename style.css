@@ -182,3 +182,10 @@ footer{display:flex;align-items:center;gap:10px}
 /* Hold to talk: the button stays where it is and lights up while a finger is on it */
 #app.holdtalk .talk{background:radial-gradient(circle at 50% 40%,#ffffff,#cfe1ff 70%);color:#0b1220;animation:none;transform:scale(1.04);
   box-shadow:0 0 0 14px rgba(77,144,255,.35),0 0 0 34px rgba(77,144,255,.16),0 0 90px rgba(77,144,255,.7)}
+
+/* Small helper lines, and the button sound picker */
+.hint{margin:0;text-align:center;color:#9fb0c9;font-size:17px;line-height:1.35}
+#wakeHint{padding:2px 8px 10px}
+.chips{display:grid;grid-template-columns:1fr 1fr;gap:10px}
+.chip{min-height:56px;border-radius:16px;font-size:19px;font-weight:700}
+.chip[aria-pressed=true]{background:#2f7bf0;color:#fff;border-color:#2f7bf0}

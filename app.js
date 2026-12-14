@@ -24,6 +24,8 @@ const S = Object.assign({
   ai: true,         // understand free speech with OpenRouter when no fixed command matches
   natural: true,    // ElevenLabs voice through the relay (falls back to the phone voice)
   voice: '',        // which of the relay's voices to use ('' = its default)
+  click: 'tick',    // the sound a button makes: off | tick | pop | drop | wood | chime | soft | bubble
+  wakeAlts: [],     // how this phone hears this person say "Hey Vibey" (Settings > Teach Hey Vibey)
   relay: '',        // address of the voice relay (see docs/VOICE-RELAY.md)
   places: [],       // [{name, lat, lon}]
   unchecked: false, // testing only: allow routes the hazard check could not verify
@@ -56,6 +58,11 @@ function setStatus(t) { $('#status').textContent = t; }
 /* With speech on, the status line is silent text, so VoiceOver does not talk over the app.
    With speech off, it becomes a live region, so VoiceOver and braille displays announce every message. */
 function liveMode() { $('#status').setAttribute('aria-live', S.speak ? 'off' : 'assertive'); }
+function wakeHint() {      // one line under the big button: how to talk to it right now
+  const el = $('#wakeHint'); if (!el) return;
+  el.textContent = !Ears.SR ? 'Voice control does not work in this browser. Use Buttons.'
+    : S.wake && !Ears.wakeBroken ? 'Say “Hey Vibey”, or hold the button' : 'Hold the button and speak';
+}
 function showHeard(t) { $('#heard').textContent = t ? 'Heard: ' + t + (App.holdNote ? ' (' + App.holdNote + ')' : '') : ''; App.holdNote = ''; }
 
 /* ---------- 3. Voice out ---------- */
@@ -196,6 +203,22 @@ const Sound = {
     o.connect(f); f.connect(g); out.connect(c.destination);
     o.start(t); o.stop(t + ms / 1000 + 0.02);
   },
+  /* Button sounds. Each is one or two short notes: [wave, start pitch, end pitch, length ms, loudness, delay s]. */
+  clicks: {
+    tick: [['sine', 1900, 1500, 28, 0.35]], pop: [['sine', 520, 170, 75, 0.5]], drop: [['sine', 700, 1500, 70, 0.4]],
+    wood: [['triangle', 430, 380, 45, 0.5], ['sine', 860, 800, 25, 0.2]], chime: [['sine', 880, 880, 260, 0.3], ['sine', 1320, 1320, 200, 0.18, 0.03]],
+    soft: [['sine', 330, 300, 110, 0.3]], bubble: [['sine', 300, 900, 90, 0.4]]
+  },
+  clickNames: { off: 'Off', tick: 'Tick', pop: 'Pop', drop: 'Water drop', wood: 'Wood block', chime: 'Chime', soft: 'Soft thud', bubble: 'Bubble' },
+  click(kind = S.click) {
+    const c = this.ctx, notes = this.clicks[kind]; if (!c || c.state !== 'running' || !notes) return;
+    notes.forEach(([type, f0, f1, ms, gain, at = 0]) => {
+      const t = c.currentTime + at, o = c.createOscillator(), g = c.createGain();
+      o.type = type; o.frequency.setValueAtTime(f0, t); o.frequency.exponentialRampToValueAtTime(f1, t + ms / 1000);
+      g.gain.setValueAtTime(0.0001, t); g.gain.exponentialRampToValueAtTime(gain, t + 0.004); g.gain.exponentialRampToValueAtTime(0.0001, t + ms / 1000);
+      o.connect(g); g.connect(c.destination); o.start(t); o.stop(t + ms / 1000 + 0.02);
+    });
+  },
   listenCue() { this.tone(660, 90, { type: 'sine', gain: 0.4 }); this.tone(990, 120, { type: 'sine', gain: 0.4, at: 0.1 }); },
   doneCue() { this.tone(990, 90, { type: 'sine', gain: 0.3 }); this.tone(660, 120, { type: 'sine', gain: 0.3, at: 0.1 }); }
 };
@@ -214,7 +237,11 @@ const Cap = {
   onStatus(msg) {          // messages from the cap
     this.log.push('< ' + msg); if (this.log.length > 40) this.log.shift();
     const p = msg.split(',');
-    if (p[0] === 'B') this.battery = +p[1];
+    if (p[0] === 'B') {
+      this.battery = +p[1];
+      if (this.kind === 'ble' && this.battery <= 15 && !this.lowTold) { this.lowTold = true; Voice.say('The cap battery is low.'); }
+      if (this.battery > 25) this.lowTold = false;
+    }
     if (p[0] === 'V') this.motors = +p[2];
     renderTop();
   },
@@ -244,19 +271,32 @@ const Ble = {
     this.dev = dev;
     dev.addEventListener('gattserverdisconnected', () => this.lost());
   },
-  async open() {
-    const gatt = await this.dev.gatt.connect();
+  open() {                             // one connection attempt at a time
+    if (!this.opening) this.opening = this._open().finally(() => { this.opening = null; });
+    return this.opening;
+  },
+  async _open() {
+    // Android often fails the first connection to a device it has just found, so try three times.
+    let gatt = null, err;
+    for (let i = 0; i < 3 && !gatt; i++) {
+      try {
+        gatt = await Promise.race([this.dev.gatt.connect(), sleep(12000).then(() => null)]);
+        if (!gatt) throw new Error('the cap did not answer');
+      } catch (e) { err = e; await sleep(700); }
+    }
+    if (!gatt) throw err;
     const svc = await gatt.getPrimaryService(this.SVC);
     this.cmd = await svc.getCharacteristic(this.CMD);
     try {
       const sta = await svc.getCharacteristic(this.STA);
-      sta.addEventListener('characteristicvaluechanged', e => this.rx(new TextDecoder().decode(e.target.value)));
+      if (sta !== this.sta) { this.sta = sta; sta.addEventListener('characteristicvaluechanged', e => this.rx(new TextDecoder().decode(e.target.value))); }
       await sta.startNotifications();
     } catch { /* a cap without the status channel still takes commands */ }
     this.tries = 0; this.q = []; this.busy = false;
     const again = Cap.kind !== 'ble' && this.everUp;
     this.everUp = true;
     Cap.connect('ble');
+    if (Guide.on || Point.on) Cap.send('N,1');            // came back in the middle of a walk: tell the cap it is guiding
     if (again) { Pulse.ok(); Voice.say('Cap connected again.'); }
   },
   rx(text) {                           // status lines from the cap, newline separated
@@ -295,13 +335,14 @@ const Ble = {
     }, Math.min(30000, 2000 * 2 ** this.tries++));
   },
   async resume() {                     // on start-up: find the cap paired earlier, without a tap where the browser allows it
-    if (!this.ok || !navigator.bluetooth.getDevices) return;
+    if (!this.ok || !navigator.bluetooth.getDevices) return false;
     try {
       const dev = (await navigator.bluetooth.getDevices()).find(d => (d.name || '').startsWith('Vibey'));
-      if (!dev) return;
+      if (!dev) return false;
       this.adopt(dev); this.wanted = true; this.everUp = true;
       this.open().catch(() => this.again());
-    } catch { /* not allowed here: the Connect screen still works */ }
+      return true;
+    } catch { return false; }          // not allowed here: the Connect screen asks for one tap instead
   },
   forget() { this.wanted = false; clearTimeout(this.retry); try { this.dev && this.dev.gatt.disconnect(); } catch { /* ignore */ } this.cmd = null; }
 };
@@ -343,7 +384,7 @@ const Pretend = {
       const at = i * ms * 2;
       this.timers.push(setTimeout(() => this.light(motors, true), at));
       this.timers.push(setTimeout(() => this.light(motors, false), at + Math.max(ms, 350)));   // stay lit long enough to see
-      if (Cap.kind === 'pretend') motors.forEach(m => Sound.tone(this.tone[m][0], ms, { pan: this.tone[m][1], gain: 0.12 + strength / 100 * 0.5 / Math.sqrt(motors.length), at: at / 1000 }));
+      if (Cap.kind === 'pretend' && ms > 100) motors.forEach(m => Sound.tone(this.tone[m][0], ms, { pan: this.tone[m][1], gain: 0.12 + strength / 100 * 0.5 / Math.sqrt(motors.length), at: at / 1000 }));
     }
     if (navigator.vibrate && dir !== 'ALL' && Cap.kind === 'pretend') navigator.vibrate(Array.from({ length: count * 2 - 1 }, () => ms));   // Android only: directions, not confirmations
     // Speak the motor name, but only when the app is not already saying something.
@@ -386,7 +427,15 @@ function isEcho(t) {
 }
 
 /* Ways the phone tends to spell "Hey Vibey". Add more here as testing finds them. */
-const WAKE = /\b(?:hey|hay|hi|hate|eh|a|okay|ok)\s+(?:vibey|vibe e|vibie|viby|vibi|vibee|vibes|vibe|vybe|vibey s|bibi|vivi|veebee|v b|vb|wifey|phoebe|fibi|ivy|baby|wavy|bye bye)\b|\bheyvibey\b/;
+/* "Hey Vibey" as phones tend to hear it. After "hey", any word shaped like vibey counts (vibe, bibi, phoebe, baby ...).
+   Settings > "Teach Hey Vibey" adds whatever this phone hears when this person says it. */
+const WAKE_BASE = String.raw`\b(?:hey|hay|hi|hate|eh|a|okay|ok)\s+(?:vibey|vibe e|vibie|viby|vibi|vibee|vibes|vibe|vybe|vibey s|bibi|vivi|veebee|v b|vb|wifey|phoebe|fibi|ivy|baby|wavy|bye bye)\b|\bheyvibey\b|\b(?:hey|hay|hi|heavy|hate)\s+(?:[vbfwp]h?[aeiouy]+[bvpf]+[a-z]*|tv|libby|debbie|v)\b|\bheavy\s?(?:b|be|bee|by)\b`;
+let WAKE;
+function buildWake() {
+  const alts = (S.wakeAlts || []).map(a => String(a).replace(/[^a-z0-9 ]/g, '').trim()).filter(a => a.length >= 4);
+  WAKE = new RegExp(WAKE_BASE + (alts.length ? '|\\b(?:' + alts.join('|') + ')\\b' : ''));
+}
+buildWake();
 
 const Ears = {
   SR: window.SpeechRecognition || window.webkitSpeechRecognition || null,
@@ -398,10 +447,10 @@ const Ears = {
   android: /Android/i.test(navigator.userAgent), haltedAt: 0,   // Chrome on Android: one sentence per listen, and it needs a pause between listens
   want() {
     if (!this.SR || Voice.speaking || document.hidden || this.closing) return false;
-    if (this.mode === 'command' || this.mode === 'confirm') return true;
+    if (this.mode === 'command' || this.mode === 'confirm' || this.mode === 'teach') return true;
     return this.mode === 'wake' && S.wake && !this.wakeBroken;
   },
-  sync() { if (this.want()) this.start(); else this.halt(); },
+  sync() { if (this.want()) this.start(); else this.halt(); wakeHint(); },
   halt() {
     this.gen++; clearTimeout(this.deb);
     if (this.rec) { try { this.rec.abort(); } catch { /* ignore */ } }
@@ -413,7 +462,7 @@ const Ears = {
     if (this.android && Date.now() - this.haltedAt < 450) { clearTimeout(this.wait); this.wait = setTimeout(() => this.sync(), 470); return; }
     const rec = new this.SR(), g = ++this.gen, t0 = Date.now(), gesture = this.inGesture;
     rec.lang = this.langs[this.li]; rec.continuous = !this.android; rec.interimResults = true; rec.maxAlternatives = 3;
-    rec.onstart = () => { this.starts++; if (g === this.gen && this.cue && this.mode === 'command') { this.cue = false; Sound.listenCue(); }   // the tone means: speak now
+    rec.onstart = () => { this.starts++; if (g === this.gen && this.cue && (this.mode === 'command' || this.mode === 'teach')) { this.cue = false; Sound.listenCue(); }   // the tone means: speak now
       if (g === this.gen) { this.micOK = true; if (gesture) this.wakeBroken = false; } };
     rec.onresult = e => {
       if (g !== this.gen) return;
@@ -466,7 +515,7 @@ const Ears = {
     this.mode = mode; clearTimeout(this.tmo); this.acc = ''; this.latest = null; this.closing = false;
     if (seconds) this.tmo = setTimeout(() => App.onSilence(mode), seconds * 1000);
     if (reuse) { this.cue = false; if (mode === 'command') Sound.listenCue(); return; }
-    this.cue = mode === 'command';
+    this.cue = mode === 'command' || mode === 'teach';
     this.halt(); this.sync();
   },
   sleep() { this.mode = 'wake'; this.held = false; this.closing = false; clearTimeout(this.tmo); this.halt(); this.sync(); },
@@ -532,6 +581,11 @@ function parse(raw) {
   const WK = '(?: (?:the |my )?(?:wake word|voice activation|voice control|listening|microphone|mic))?';
   if (new RegExp(`^(?:turn|switch) on${WK}$|^(?:turn|switch)${WK} on$|^(?:enable|activate)${WK}$|^(?:start|keep|resume) listening(?: for me| to me| for)?$|^listen for$|^listen (?:to|for) me$`).test(t)) return { c: 'wakeon' };
   if (new RegExp(`^(?:turn|switch) off${WK}$|^(?:turn|switch)${WK} off$|^(?:disable|deactivate)${WK}$|^(?:stop|dont|do not|quit) listen(?:ing)?(?: for me| to me| for)?$|^go to sleep$`).test(t)) return { c: 'wakeoff' };
+  if (/\b(button|buttons|click|tap|press|key) (sound|sounds|noise|noises|tone)\b/.test(t)) {
+    if (/\b(off|no|none|stop|remove|mute|silent)\b/.test(t)) return { c: 'click', name: 'off' };
+    const k = Object.keys(Sound.clickNames).find(k => k !== 'off' && new RegExp('\\b(' + k + '|' + norm(Sound.clickNames[k]) + ')\\b').test(t));
+    return { c: 'click', name: k || '' };
+  }
   if (/^(stop|cancel|halt|end|abort|finish)\b/.test(t)) return { c: 'stop' };
   if (/^(take|bring|guide|get|walk|lead|direct|navigate) me (back )?(to )?(my )?(home|house)$|^(go|navigate|walk|head|get|directions|route) (back )?(to )?(my )?(home|house)$/.test(t)) return { c: 'home' };
   if (/^(yes |yeah |ok |okay )?(take|guide|bring|walk|lead|navigate) me (there|to it)$|^(go|walk|head|navigate) there$|^(start|begin) (the |a )?(route|navigation|walking|guiding)( there)?$/.test(t)) return { c: 'there' };
@@ -863,6 +917,7 @@ const App = {
       this.endListening();
       if (cmd) this.run(cmd);
       else this.askAI(clean[0]);
+    } else if (mode === 'teach') { this.taught(clean);
     } else if (mode === 'confirm') {
       const a = confirmAnswer(clean);
       if (a === 'yes') this.answer(true);
@@ -900,6 +955,7 @@ const App = {
       this.endListening(); Pulse.error(); Voice.say('I did not hear anything.');
     }
     if (mode === 'confirm' && screen === 'confirm') this.answer(false, 'No answer, so I cancelled.');
+    if (mode === 'teach') { Ears.sleep(); Voice.say('I did not hear anything.'); }
   },
   startListening(held) {
     Voice.stop(); Voice.speaking = false;
@@ -962,6 +1018,7 @@ const App = {
         show('home'); return Voice.say('Home.');
       }
       case 'voice': return this.voice(cmd.name);
+      case 'click': return this.clickSound(cmd.name);
       case 'wakeon': case 'wakeoff': {
         S.wake = cmd.c === 'wakeon'; save(); Pulse.ok(); if (S.wake) { Ears.wakeBroken = false; Ears.quickFails = 0; }
         if (screen === 'settings') Settings.render();
@@ -1040,6 +1097,8 @@ const App = {
       if (more) { Pulse.error(); Voice.say(`I will not guide you to ${d.name}. ${hz.refuse} Trying the next place.`); this.ci++; return this.offer(); }
       return this.fail(`I will not guide you to ${d.name}. ${hz.refuse}`);
     }
+    const gap0 = metres([c.latitude, c.longitude], route.pts[0]);
+    if (gap0 > 40) hz.warn.unshift(`the nearest mapped path is ${sayDist(gap0)} from where you are`);
     if (c.accuracy > 35) hz.warn.unshift(`your position is only known to about ${sayDist(c.accuracy)}, so the start of the route may be wrong`);
     const warn = hz.warn.length ? ` Warning: ${hz.warn.join(', and ')}.` : '';
     this.pending = { name: d.name, lat: d.lat, lon: d.lon, route };
@@ -1120,11 +1179,36 @@ const App = {
     if (screen === 'settings') Settings.render();
     Voice.say(edge ? (d > 0 ? 'Already at the loudest.' : 'Already at the quietest.') : (d > 0 ? 'Louder.' : 'Quieter.'));
   },
-  connect() {
+  connect(again) {
     if (Guide.on) Guide.end();
     show('connect'); Pulse.ok();
-    Voice.say('Connect your cap. Top button looks for the real cap. Bottom button uses the pretend cap.');
+    $('#scanBtn').textContent = !Ble.ok ? 'Real cap: needs Chrome on Android' : again ? 'Reconnect my cap' : 'Connect my cap';
+    $('#connectHint').textContent = Ble.ok ? 'Switch the cap on first. Your phone then shows a list: choose Vibey.' : 'This browser has no Bluetooth. You can still try everything with the pretend cap.';
+    Voice.say(!Ble.ok ? 'This browser cannot connect to the cap by Bluetooth. On Android, use Chrome. For now, tap the bottom half of the screen to use the pretend cap.'
+      : again ? 'Switch your cap on, then tap the top half of the screen to reconnect it.'
+      : 'Now connect your cap. Switch the cap on. Then tap the top half of the screen and choose Vibey from the list. Or tap the bottom half to try the app with a pretend cap.');
     if (Ble.ok && Ble.dev && !Ble.cmd) { Ble.wanted = true; Ble.tries = 0; Ble.again(); }
+  },
+  /* Learn how this phone hears this person say "Hey Vibey": three tries, each after a tone. */
+  teach() {
+    if (!Ears.SR) return Voice.say('Voice control does not work in this browser. Use the Buttons screen.', { now: true });
+    this.teachN = 0; this.teachGot = [];
+    Voice.say('I will learn how you say it. After each tone, say: Hey Vibey.', { now: true }).then(() => Ears.listen('teach', 8));
+  },
+  taught(clean) {
+    clean.filter(t => t.split(' ').length >= 2 && t.split(' ').length <= 4 && !WAKE.test(t) && !parse(t)).slice(0, 2)
+      .forEach(t => { if (!this.teachGot.includes(t)) this.teachGot.push(t); });
+    clearTimeout(Ears.tmo);
+    if (++this.teachN < 3) return Voice.say('Again.').then(() => { if (Ears.mode === 'teach') Ears.listen('teach', 8); });
+    if (this.teachGot.length) { S.wakeAlts = this.teachGot.slice(0, 6); save(); buildWake(); }
+    Ears.sleep(); Pulse.ok(); if (screen === 'settings') Settings.render();
+    Voice.say(this.teachGot.length ? 'Thank you. I have learned how you say it.' : 'Thank you. I already understand how you say it.');
+  },
+  clickSound(want) {        // choose the button sound by voice: a name, off, or the next one round
+    const keys = Object.keys(Sound.clickNames), w = norm(want || '');
+    const pick = keys.find(k => k === w || norm(Sound.clickNames[k]) === w || (w && norm(Sound.clickNames[k]).includes(w))) || keys[(keys.indexOf(S.click) + 1) % keys.length];
+    S.click = pick; save(); Sound.click(pick); if (screen === 'settings') Settings.render();
+    return Voice.say(`Button sound: ${Sound.clickNames[pick]}.`);
   }
 };
 
@@ -1149,14 +1233,16 @@ const Guide = {
   },
   /* Nearest point on the route: which segment, how far along, how far to the side. */
   project(p) {
-    const { pts, cum } = this.route, kx = 111320 * Math.cos(rad(p[0])), ky = 110540;
+    const { pts, cum } = this.route, kx = 111320 * Math.cos(rad(p[0])), ky = 110540, cur = this.s || 0;
     const scan = (a, b) => {
-      let best = { d: Infinity };
+      let best = { d: Infinity, score: Infinity };
       for (let i = Math.max(0, a); i < Math.min(pts.length - 1, b); i++) {
         const ax = (pts[i][1] - p[1]) * kx, ay = (pts[i][0] - p[0]) * ky, bx = (pts[i + 1][1] - p[1]) * kx, by = (pts[i + 1][0] - p[0]) * ky;
         const dx = bx - ax, dy = by - ay, L = dx * dx + dy * dy, t = L ? Math.max(0, Math.min(1, -(ax * dx + ay * dy) / L)) : 0;
         const d = Math.hypot(ax + t * dx, ay + t * dy);
-        if (d < best.d) best = { d, i, s: cum[i] + t * Math.sqrt(L) };
+        // Where a route passes close to itself (out and back along one street), prefer the part the person was already on.
+        const s = cum[i] + t * Math.sqrt(L), score = d + (Math.abs(s - cur) > 80 ? 8 : 0);
+        if (score < best.score) best = { d, i, s, score };
       }
       return best;
     };
@@ -1208,7 +1294,8 @@ const Guide = {
     if (this.state === 'weak') { Voice.say('The GPS is back.'); }
     this.state = 'go'; this.idx = pr.i; this.s = pr.s;
     const left = r.total - pr.s;
-    if (left <= 12) return this.arrive(Math.max(left, c.accuracy));
+    // Arrived only when the person really is at the end of the path, not merely level with it from the side.
+    if (left <= 12 && pr.d <= Math.max(15, Math.min(c.accuracy, 30))) return this.arrive(Math.max(left, pr.d, c.accuracy));
 
     // Spoken turn instructions, from the map.
     const m = r.mans.find(m => !m.done && m.s > pr.s - 5);
@@ -1281,7 +1368,9 @@ const Guide = {
   arrive(within) {
     const name = this.dest.name; this.end();
     // GPS cannot find a doorway, so the app says "close to", not "you are at".
-    const msg = `You are close to ${name}, within about ${sayDist(Math.max(10, within))}. Guiding has ended.`;
+    const end = this.route.pts[this.route.pts.length - 1], gap = metres(end, [this.dest.lat, this.dest.lon]);
+    const msg = gap > 25 ? `The mapped path ends here. ${name} is about ${sayDist(gap)} from this spot. Guiding has ended.`
+      : `You are close to ${name}, within about ${sayDist(Math.max(10, within))}. Guiding has ended.`;
     $('#arrivedText').textContent = 'Close to ' + name;
     show('arrived'); Pulse.arrived();
     Voice.say(msg, { now: true }).then(() => sleep(4000)).then(() => { if (screen === 'arrived') show('home'); });
@@ -1354,7 +1443,7 @@ const Setup = {
   steps: [
     {
       title: 'Voice', button: 'Speak to me', other: 'No speech. I use VoiceOver or braille.',
-      say: 'Welcome to Vibey. Should I speak to you? Tap the middle of the screen for yes.',
+      say: 'Welcome to Vibey. I will set up this phone in four short steps, then connect your cap. First, should I speak to you? Tap the middle of the screen for yes.',
       run: async () => { S.speak = true; save(); liveMode(); return 'I will speak.'; },
       alt: async () => { S.speak = false; save(); liveMode(); return 'Speech is off. Messages go to VoiceOver and braille.'; }
     },
@@ -1442,8 +1531,10 @@ const Settings = {
       'Map check: ' + (Settings.mapCheck || 'not run yet'),
       'Compass: ' + (Geo.compassDeg == null ? 'no reading yet' : Math.round(Geo.compassDeg) + '°' + (Geo.compassAcc != null ? `, accurate to ${Math.round(Geo.compassAcc)}°` : '')),
       'Facing, as used for guiding: ' + (h => h ? `${Math.round(h.deg)}° from ${h.src}` : 'not trusted right now')(Geo.heading()),
-      'Bluetooth: ' + (navigator.bluetooth ? 'available' : 'not in this browser (step 3 needs the Bluefy browser on iPhone)')
+      'Bluetooth: ' + (navigator.bluetooth ? 'available' : 'not in this browser (the real cap needs Chrome on Android)')
     ].map(t => `<li>${esc(t)}</li>`).join('');
+    $('#clickList').innerHTML = Object.keys(Sound.clickNames).map(k => `<button class="toggle chip" data-click="${k}" aria-pressed="${S.click === k}">${Sound.clickNames[k]}</button>`).join('');
+    $('#teachNote').textContent = (S.wakeAlts || []).length ? 'Learned: ' + S.wakeAlts.join(', ') : '';
     $('#voiceList').innerHTML = Natural.names.length
       ? ['', ...Natural.names].map(n => `<button class="big toggle" data-voice="${esc(n)}" aria-pressed="${S.voice === n}">${n ? esc(n) : 'First voice'}${S.voice === n ? ': in use' : ''}</button>`).join('')
       : '<p>One voice is set up.</p>';
@@ -1462,6 +1553,7 @@ const Settings = {
       Voice.say(`${t.label.split(' (')[0]}, ${S[k] ? 'on' : 'off'}.`, { now: true }); this.render(); Ears.sync();
       $(`[data-toggle="${k}"]`).focus();
     } else if (b.dataset.voice != null) { App.voice(b.dataset.voice || 'default'); }
+    else if (b.dataset.click) { S.click = b.dataset.click; save(); Sound.click(); this.render(); $(`[data-click="${S.click}"]`).focus(); }
     else if (b.dataset.go) { App.go(S.places[+b.dataset.go].name); }
     else if (b.dataset.del) {
       const [p] = S.places.splice(+b.dataset.del, 1); save(); Pulse.ok(); Voice.say(`Deleted ${p.name}.`, { now: true }); this.render();
@@ -1486,7 +1578,9 @@ $('#startBtn').addEventListener('click', gesture(() => {
     DeviceOrientationEvent.requestPermission().then(r => { if (r === 'granted') Geo.compass(); }).catch(() => { });
   const wasBle = S.cap === 'ble';
   Cap.connect('pretend');
-  if (wasBle) { S.cap = 'ble'; save(); Ble.resume(); }          // the real cap was used last time: reconnect quietly, pretend cap until it answers
+  // The real cap was used last time: reconnect quietly, pretend cap until it answers. If this browser
+  // will not reconnect without a tap, open the Connect screen so that one tap does it.
+  if (wasBle) { S.cap = 'ble'; save(); Ble.resume().then(found => { if (!found && screen === 'home' && !Guide.on && !Point.on) App.connect(true); }); }
   show('home');
   Ears.mode = 'wake';
   Voice.say('Vibey is ready.');
@@ -1500,8 +1594,8 @@ $('#scanBtn').addEventListener('click', gesture(async () => {
   setStatus('Looking for the cap…');
   try {
     await Ble.pair();
-    show('home'); Pulse.ok(); Ears.mode = 'wake';
-    Voice.say('Cap connected.', { now: true });
+    show('home'); Cap.pulse('ALL', 2, 200); Ears.mode = 'wake';      // a clear double buzz on the cap itself
+    Voice.say(`Cap connected. You should feel it buzz twice. Hold the screen to talk${S.wake && Ears.SR ? ', or say Hey Vibey' : ''}.`, { now: true });
   } catch (e) {
     Pulse.error();
     const picked = e && e.name !== 'NotFoundError';       // NotFoundError: the list was closed without choosing
@@ -1633,6 +1727,9 @@ $('#voiceTest').addEventListener('click', gesture(async () => {
   } catch (e) { setStatus('Relay problem: ' + (e && e.message || e)); Voice.say('The voice relay did not answer. The message is on screen.'); }
 }));
 $('#rerun').addEventListener('click', gesture(() => Setup.begin()));
+$('#teachBtn').addEventListener('click', gesture(() => App.teach()));
+/* Every button makes the chosen button sound as it is pressed (the sound list itself plays the one picked). */
+document.addEventListener('pointerdown', e => { const b = e.target.closest && e.target.closest('button'); if (b && b.id !== 'talkBtn' && !b.dataset.click && screen !== 'guiding') Sound.click(); }, true);
 $('#testPulses').addEventListener('click', gesture(async () => {
   for (const d of ['L', 'FL', 'F', 'FR', 'R', 'ALL']) { Voice.stop(); Cap.pulse(d, 1, 300); await sleep(1400); }
 }));
@@ -1643,4 +1740,4 @@ function keepAwake() { if (navigator.wakeLock && !document.hidden) navigator.wak
 document.addEventListener('visibilitychange', () => { Ears.sync(); if (S.setupDone) keepAwake(); });
 liveMode();
 renderTop();
-window.Vibey = { Ble, Pretend, Point, Natural, S, Voice, Ears, Cap, App, Guide, Geo, Maps, Practice, parse, tidy, confirmAnswer, isEcho, norm, WAKE };   // for testing in the console
+window.Vibey = { Ble, Pretend, Point, Natural, S, Voice, Ears, Cap, App, Guide, Geo, Maps, Practice, parse, tidy, confirmAnswer, isEcho, norm, get WAKE() { return WAKE; }, buildWake, Sound, Settings };   // for testing in the console

@@ -11,7 +11,7 @@
 <link rel="apple-touch-icon" href="icons/icon-180.png">
 <title>Vibey</title>
 <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css">
-<link rel="stylesheet" href="style.css?v=22">
+<link rel="stylesheet" href="style.css?v=23">
 </head>
 <body>
 <div id="app" data-screen="start">
@@ -49,14 +49,16 @@
     <!-- 2. Connect -->
     <section data-s="connect">
       <h1 tabindex="-1">Connect your cap</h1>
-      <button id="scanBtn" class="huge">Look for my cap</button>
+      <button id="scanBtn" class="huge">Connect my cap</button>
       <button id="pretendBtn" class="huge alt">Use the pretend cap</button>
+      <p id="connectHint" class="hint">Switch the cap on first. Your phone then shows a list: choose Vibey.</p>
     </section>
 
     <!-- 3. Home -->
     <section data-s="home">
       <h1 class="vh" tabindex="-1">Home</h1>
       <div class="talkwrap"><button id="talkBtn" class="talk" aria-label="Hold to talk. Or tap once, then speak.">Hold<br>to talk</button></div>
+      <p id="wakeHint" class="hint" aria-hidden="true"></p>
       <div class="row">
         <button id="padBtn" class="big alt">Buttons</button>
         <button id="mapBtn" class="big alt">Map</button>
@@ -147,6 +149,11 @@
       <h1 tabindex="-1">Settings</h1>
       <div id="steppers"></div>
       <div id="toggles"></div>
+      <h2>Button sound</h2>
+      <div id="clickList" class="chips"></div>
+      <h2>Hey Vibey</h2>
+      <button id="teachBtn" class="big">Teach Hey Vibey to my voice</button>
+      <p id="teachNote" class="hint"></p>
       <h2>Voice</h2>
       <div id="voiceList"></div>
       <form id="relayForm" hidden>
@@ -182,7 +189,7 @@
   </footer>
 </div>
 <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
-<script src="phrases.js?v=22"></script>
-<script src="app.js?v=22"></script>
+<script src="phrases.js?v=23"></script>
+<script src="app.js?v=23"></script>
 </body>
 </html>
