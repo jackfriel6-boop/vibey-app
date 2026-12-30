@@ -2,8 +2,8 @@
 
 | Folder | What it is | Tried on the real hat? |
 | :- | :- | :- |
-| `vibey_cap_c6/` | **The program on the hat.** The app drives the five motors over Bluetooth, and test commands work over USB | Yes, 16 December 2026 |
-| `vibey_cap_c6_lidar/` | The same program, plus finding the lidar sensors and printing their distances. It does not buzz for obstacles yet | No record of it. Compiled and tested in simulation only |
+| `vibey_cap_c6/` | **The main hat program.** The app drives the five motors over Bluetooth, and test commands work over USB | Yes, 16 December 2026 |
+| `vibey_cap_c6_lidar/` | The same program, plus finding the lidar sensors and printing their distances. It does not buzz for obstacles yet | Yes, 16 December 2026, but it found no sensors: no power or ground was reaching them. Reading real distances is still unproven |
 | `vibey_cap_test/` | An early test for any ESP32 board, with no motor pins set | No |
 
 ## The hat programs (ESP32-C6)

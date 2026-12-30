@@ -109,8 +109,9 @@ turned into text.
 
 **What works.** On 16 December 2026 the app drove the motors on the real hat over Bluetooth, from an Android phone.
 
-**The programs.** The hat runs `firmware/vibey_cap_c6/vibey_cap_c6.ino`. `firmware/vibey_cap_c6_lidar/` is the same
-program plus a sensor test: it finds the lidars and prints their distances, but does not buzz for obstacles yet.
+**The programs.** `firmware/vibey_cap_c6/vibey_cap_c6.ino` is the main one. `firmware/vibey_cap_c6_lidar/` is the same
+program plus a sensor test: it finds the lidars and prints their distances, but does not buzz for obstacles yet. The
+lidar version was the last one known to be uploaded to the hat, on 16 December.
 `firmware/README.md` explains how to upload them.
 
 **The board** is an ESP32-C6 Dev Module. An earlier Feather board in the hat no longer runs code and only passes
@@ -127,8 +128,9 @@ battery power through.
 - All five sensors are lidar (laser distance) and share SDA on GPIO6 and SCL on GPIO7. They run on 3.3 V.
 - Each motor is switched by a transistor, never driven straight from a pin.
 - The motors are 3 V parts on a battery of about 3.9 V, so the program caps strength at about 70%. **Keep that cap.**
-- As of 16 December the lidars were still being wired. The sensor program has been compiled and tested in
-  simulation, but there is no record of it running on the real sensors.
+- As of 16 December four of the five lidars were fitted. The sensor program ran on the hat but found none of them:
+  meter checks showed no power and no ground reaching the sensors. No later result is recorded, so finding that wiring
+  fault is the next step.
 - Ultrasonic sensors and a control knob are planned, not fitted.
 
 **The messages** are short lines of text. `P,L,2,200,60` means pulse the left motor twice, 200 ms each, at strength
