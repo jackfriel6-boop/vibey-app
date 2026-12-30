@@ -10,7 +10,7 @@ relay and hat talk to each other, how to run it, and what is unfinished.
 - `docs/BLUETOOTH.md`: the messages between app and cap, for the ESP32 firmware.
 
 Progress: step 1 (voice, screens, pretend cap) and step 2 (maps, routes,
-direction pulses) are built. Step 3, real Bluetooth to the ESP32, is in: the app pairs with a cap called "Vibey" from Chrome on Android, and `firmware/` holds a test program for the board (an early version; the hat itself runs a newer one, see CONTEXT.md). An Android package is in `downloads/Vibey.apk`.
+direction pulses) are built. Step 3, real Bluetooth to the ESP32, is in: the app pairs with a cap called "Vibey" from Chrome on Android, and `firmware/` holds the hat's program, plus a version that tests the lidar sensors. An Android package is in `downloads/Vibey.apk`.
 
 Map data © OpenStreetMap contributors. Search uses Overpass and Photon,
 routes use Valhalla and OSRM on the FOSSGIS servers. These free servers are

@@ -33,7 +33,7 @@ flowchart LR
 | :- | :- | :- |
 | **App** | Listens, finds places, plans the route, decides which way to buzz | `index.html`, `style.css`, `app.js`, `phrases.js` |
 | **Voice relay** | A small Cloudflare Worker that holds the secret API keys, so they are never in this public repository | `relay/worker.js` |
-| **Hat program** | Receives messages over Bluetooth and drives the motors | `firmware/` has an early test version. See section 6 |
+| **Hat program** | Receives messages over Bluetooth and drives the motors | `firmware/vibey_cap_c6/`. See section 6 |
 | **Android app** | A thin wrapper that opens the live website full screen. It has no app logic of its own | `android/`, `downloads/Vibey.apk` |
 
 The app is a plain website: HTML, CSS and JavaScript, with no framework and no build step. GitHub Pages serves the
@@ -68,7 +68,9 @@ place. It is not a walking route, and the app says so.
 | `relay/worker.js` | The voice relay: `/say` (speech), `/voices` (list of voices) and `/ask` (AI) |
 | `docs/BLUETOOTH.md` | The full list of messages between app and hat. The most useful page for hat work |
 | `docs/VOICE-RELAY.md` | How to set up the relay and its keys |
-| `firmware/` | An early, general ESP32 test program, with upload steps |
+| `firmware/vibey_cap_c6/` | The program on the hat |
+| `firmware/vibey_cap_c6_lidar/` | The same program plus a lidar sensor test |
+| `firmware/vibey_cap_test/` | An early test for any ESP32 board. `firmware/README.md` has the upload steps for all three |
 | `android/`, `.github/workflows/android.yml` | The Android wrapper and its automatic build. The build comes out unsigned; the signing key is kept privately, outside this repository |
 | `downloads/Vibey.apk` | The signed Android package for testers |
 | `manifest.json`, `icons/` | Lets a phone install the website like an app |
@@ -107,9 +109,9 @@ turned into text.
 
 **What works.** On 16 December 2026 the app drove the motors on the real hat over Bluetooth, from an Android phone.
 
-**The program on it is not in this repository yet.** The hat runs a newer program, `vibey_cap_c6.ino`, written for
-its actual board. There is also a version that adds sensor testing, `vibey_cap_c6_lidar.ino`. Ask Jack for both. The
-one in `firmware/` is older and has no motor pins set.
+**The programs.** The hat runs `firmware/vibey_cap_c6/vibey_cap_c6.ino`. `firmware/vibey_cap_c6_lidar/` is the same
+program plus a sensor test: it finds the lidars and prints their distances, but does not buzz for obstacles yet.
+`firmware/README.md` explains how to upload them.
 
 **The board** is an ESP32-C6 Dev Module. An earlier Feather board in the hat no longer runs code and only passes
 battery power through.
